@@ -1,0 +1,858 @@
+<Window x:Class="MotionLockStudio.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="MotionLock Studio"
+        Height="700"
+        Width="1080"
+        MinHeight="600"
+        MinWidth="880"
+        WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource BgCarbonBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}">
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="216"/>
+            <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+
+        <!-- Minimal Left Navigation Rail -->
+        <Border Grid.Column="0"
+                Background="{DynamicResource BgSurfaceBrush}"
+                BorderBrush="{DynamicResource BorderSubtleBrush}"
+                BorderThickness="0,0,1,0"
+                Padding="14,20">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Top" Margin="6,0,6,22">
+                    <TextBlock Text="MotionLock" FontSize="19" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                    <TextBlock Text="Studio" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" Margin="0,1,0,0"/>
+                </StackPanel>
+
+                <!-- Bottom Minimal Benchmark & Settings Nav -->
+                <StackPanel DockPanel.Dock="Bottom">
+                    <RadioButton x:Name="NavBenchmark"
+                                 AutomationProperties.Name="Benchmark"
+                                 Style="{StaticResource NavButton}"
+                                 Checked="Nav_Checked"
+                                 Tag="Benchmark">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE9D9;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                            <TextBlock Text="Benchmark" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton x:Name="NavSettings"
+                                 AutomationProperties.Name="Settings"
+                                 Style="{StaticResource NavButton}"
+                                 Checked="Nav_Checked"
+                                 Tag="Settings">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE713;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                            <TextBlock Text="Settings" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </RadioButton>
+                </StackPanel>
+
+                <!-- 5 Main Sections -->
+                <StackPanel>
+                    <RadioButton x:Name="NavHome" AutomationProperties.Name="Home" Style="{StaticResource NavButton}" IsChecked="True" Checked="Nav_Checked" Tag="Home">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE80F;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                            <TextBlock Text="Home" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton x:Name="NavLockScreen" AutomationProperties.Name="Lock Screen" Style="{StaticResource NavButton}" Checked="Nav_Checked" Tag="LockScreen">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE72E;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                            <TextBlock Text="Lock Screen" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton x:Name="NavDesktop" AutomationProperties.Name="Desktop Wallpaper" Style="{StaticResource NavButton}" Checked="Nav_Checked" Tag="Desktop">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE7F4;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                            <TextBlock Text="Desktop Wallpaper" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton x:Name="NavScreensaver" AutomationProperties.Name="Screensaver" Style="{StaticResource NavButton}" Checked="Nav_Checked" Tag="Screensaver">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE714;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                            <TextBlock Text="Screensaver" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton x:Name="NavLibrary" AutomationProperties.Name="My Library" Style="{StaticResource NavButton}" Checked="Nav_Checked" Tag="Library">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE8B9;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                            <TextBlock Text="My Library" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </RadioButton>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- Main Content Area + Clean Status Bar -->
+        <Grid Grid.Column="1">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+
+            <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" Padding="28,24">
+                <Grid>
+                    <!-- 1. HOME -->
+                    <StackPanel x:Name="ViewHome" Visibility="Visible">
+                        <!-- First-Run Onboarding Guide (inline, dismissible) -->
+                        <Border x:Name="OnboardingCard" Style="{StaticResource StudioCard}" Margin="0,0,0,18" Visibility="Collapsed" BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1.5">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Welcome to MotionLock Studio 1.0" FontSize="17" FontWeight="SemiBold"/>
+                                    <Button Grid.Column="1" x:Name="DismissOnboardingBtn" Content="Got it, don't show again" Style="{StaticResource PrimaryButton}" Click="DismissOnboarding_Click" Padding="12,5"/>
+                                </Grid>
+                                <TextBlock Text="Quick guide to getting started safely on Windows 11:" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,10"/>
+                                <WrapPanel>
+                                    <Border Background="{DynamicResource BgSurfaceBrush}" CornerRadius="6" Padding="10,8" Margin="0,0,8,8" Width="255">
+                                        <TextBlock Text="1. Import Media: Open My Library to import MP4, AV1, MKV, or photo wallpapers." FontSize="12" TextWrapping="Wrap"/>
+                                    </Border>
+                                    <Border Background="{DynamicResource BgSurfaceBrush}" CornerRadius="6" Padding="10,8" Margin="0,0,8,8" Width="255">
+                                        <TextBlock Text="2. Desktop Wallpaper: Pick media, choose Primary/All/Per-Monitor, and click Set." FontSize="12" TextWrapping="Wrap"/>
+                                    </Border>
+                                    <Border Background="{DynamicResource BgSurfaceBrush}" CornerRadius="6" Padding="10,8" Margin="0,0,8,8" Width="255">
+                                        <TextBlock Text="3. Lock Screen Frame: Extract a Smart Fill JPG frame from any video and apply." FontSize="12" TextWrapping="Wrap"/>
+                                    </Border>
+                                    <Border Background="{DynamicResource BgSurfaceBrush}" CornerRadius="6" Padding="10,8" Margin="0,0,8,8" Width="255">
+                                        <TextBlock Text="4. Screensaver: Set media and open Windows Screen Saver Settings." FontSize="12" TextWrapping="Wrap"/>
+                                    </Border>
+                                    <Border Background="{DynamicResource BgSurfaceBrush}" CornerRadius="6" Padding="10,8" Margin="0,0,8,8" Width="255">
+                                        <TextBlock Text="5. Playlists &amp; Rotation: Build custom playlists with drag-and-drop and intervals." FontSize="12" TextWrapping="Wrap"/>
+                                    </Border>
+                                    <Border Background="{DynamicResource BgSurfaceBrush}" CornerRadius="6" Padding="10,8" Margin="0,0,8,8" Width="255">
+                                        <TextBlock Text="6. Restore Anytime: Click Restore Normal Desktop or Restore Previous Lock Screen." FontSize="12" TextWrapping="Wrap"/>
+                                    </Border>
+                                </WrapPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <Grid Margin="0,0,0,20">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Text="Home" FontSize="24" FontWeight="SemiBold"/>
+                                <TextBlock Text="Your active wallpapers and screensaver at a glance."
+                                           Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,0"/>
+                            </StackPanel>
+                            <Button Grid.Column="1" Content="Import Wallpaper" Style="{StaticResource PrimaryButton}" Click="ImportAny_Click" VerticalAlignment="Center"/>
+                        </Grid>
+
+                        <!-- Active Previews -->
+                        <Grid Margin="0,0,0,16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+
+                            <!-- Current Desktop Wallpaper Preview -->
+                            <Border Style="{StaticResource StudioCard}" Margin="0,0,8,0">
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="Desktop Wallpaper" FontSize="14" FontWeight="SemiBold"/>
+                                        <TextBlock Grid.Column="1" x:Name="HomeDesktopStatus" Text="Idle" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                    </Grid>
+                                    <Border Background="#0B0D11" CornerRadius="8" Height="180" ClipToBounds="True" Padding="0">
+                                        <Grid Margin="0">
+                                            <Image x:Name="HomeDesktopImage" Stretch="UniformToFill" Visibility="Collapsed"/>
+                                            <TextBlock x:Name="HomeDesktopEmpty" Text="No desktop wallpaper selected" Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        </Grid>
+                                    </Border>
+                                    <TextBlock x:Name="HomeDesktopName" Text="—" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,8,0,0" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Current Lock Screen Preview -->
+                            <Border Style="{StaticResource StudioCard}" Grid.Column="1" Margin="8,0,0,0">
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="Lock Screen" FontSize="14" FontWeight="SemiBold"/>
+                                        <TextBlock Grid.Column="1" x:Name="HomeLockStatus" Text="Not configured" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                    </Grid>
+                                    <Border Background="#0B0D11" CornerRadius="8" Height="180" ClipToBounds="True">
+                                        <Grid>
+                                            <Image x:Name="HomeLockImage" Stretch="UniformToFill"/>
+                                            <TextBlock x:Name="HomeLockEmpty" Text="No lock screen image set" Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        </Grid>
+                                    </Border>
+                                    <TextBlock x:Name="HomeLockName" Text="—" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,8,0,0" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+
+                        <!-- Screensaver Status -->
+                        <Border Style="{StaticResource StudioCard}" Margin="0,0,0,16">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="Screensaver" FontSize="14" FontWeight="SemiBold"/>
+                                    <TextBlock x:Name="HomeSaverStatus" Text="Select a photo or video in Screensaver." FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                                <Button Grid.Column="1" Content="Test Screensaver" Style="{StaticResource SecondaryButton}" Click="TestScreensaver_Click" VerticalAlignment="Center"/>
+                            </Grid>
+                        </Border>
+
+                        <!-- Recently Used Wallpapers -->
+                        <Border Style="{StaticResource StudioCard}">
+                            <StackPanel>
+                                <TextBlock Text="Recently Used" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,12"/>
+                                <ListBox x:Name="HomeRecentList"
+                                         Background="Transparent"
+                                         BorderThickness="0"
+                                         Height="110"
+                                         SelectionChanged="HomeRecentList_SelectionChanged">
+                                    <ListBox.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <StackPanel Orientation="Horizontal"/>
+                                        </ItemsPanelTemplate>
+                                    </ListBox.ItemsPanel>
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Background="{DynamicResource BgSurfaceBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="8" Padding="5" Margin="0,0,8,0">
+                                                <StackPanel Width="128">
+                                                    <Image Source="{Binding ThumbnailPath}" Height="68" Stretch="UniformToFill"/>
+                                                    <TextBlock Text="{Binding FileName}" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" Margin="0,4,0,0"/>
+                                                </StackPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- 2. LOCK SCREEN -->
+                    <StackPanel x:Name="ViewLockScreen" Visibility="Collapsed">
+                        <TextBlock Text="Lock Screen" FontSize="24" FontWeight="SemiBold"/>
+                        <TextBlock Text="Set a Static Lock Screen Image, or view the Experimental Continuous Video Lock Screen compatibility status."
+                                   Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,20"/>
+
+                        <Grid Margin="0,0,0,16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="1.35*"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+
+                            <!-- Large Smart Fill Preview -->
+                            <Border Style="{StaticResource StudioCard}" Margin="0,0,8,0">
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="Static Lock Screen Image — Smart Fill Preview" FontSize="13" FontWeight="SemiBold"/>
+                                        <TextBlock Grid.Column="1" x:Name="LockPreviewAspectLabel" Text="Display aspect" FontSize="11" Foreground="{DynamicResource TextMutedBrush}"/>
+                                    </Grid>
+                                    <Border Background="#0B0D11" CornerRadius="8" Height="260" ClipToBounds="True">
+                                        <Grid>
+                                            <Image x:Name="LockFramePreviewImage" Stretch="UniformToFill"/>
+                                            <TextBlock x:Name="LockFramePreviewEmpty" Text="Select a photo or extract a video frame" Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        </Grid>
+                                    </Border>
+
+                                    <!-- Video Frame Timeline (shown when a video is selected) -->
+                                    <Grid x:Name="LockVideoFrameControls" Margin="0,12,0,0" Visibility="Collapsed">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="Frame:" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,8,0"/>
+                                        <Slider Grid.Column="1" x:Name="LockTimelineSlider" Minimum="0" Maximum="30" Value="2" VerticalAlignment="Center" ValueChanged="LockTimelineSlider_ValueChanged"/>
+                                        <TextBlock Grid.Column="2" x:Name="LockTimelineTimeText" Text="00:02" VerticalAlignment="Center" Margin="8,0,10,0" FontFamily="Consolas" FontSize="12"/>
+                                        <Button Grid.Column="3" x:Name="CaptureFrameBtn" Content="Extract Frame" Style="{StaticResource SecondaryButton}" Click="CaptureFrameAtTime_Click" Padding="12,6"/>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Actions & Library Picker -->
+                            <Border Style="{StaticResource StudioCard}" Grid.Column="1" Margin="8,0,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="Static Lock Screen Image — Source" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,10"/>
+                                    <WrapPanel Margin="0,0,0,12">
+                                        <Button Content="Import Photo / Video" Style="{StaticResource SecondaryButton}" Click="ImportAny_Click" Margin="0,0,8,8"/>
+                                        <Button Content="Choose from Library" Style="{StaticResource SecondaryButton}" Click="GoToLibrary_Click" Margin="0,0,0,8"/>
+                                    </WrapPanel>
+
+                                    <ListBox x:Name="LockLibraryList"
+                                             Background="{DynamicResource BgSurfaceBrush}"
+                                             BorderBrush="{DynamicResource BorderSubtleBrush}"
+                                             BorderThickness="1"
+                                             Height="140"
+                                             SelectionChanged="LockLibraryList_SelectionChanged">
+                                        <ListBox.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <WrapPanel/>
+                                            </ItemsPanelTemplate>
+                                        </ListBox.ItemsPanel>
+                                        <ListBox.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border Background="{DynamicResource BgCardBrush}" CornerRadius="6" Padding="4" Margin="3" BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1">
+                                                    <StackPanel Width="84">
+                                                        <Image Source="{Binding ThumbnailPath}" Height="48" Stretch="UniformToFill"/>
+                                                        <TextBlock Text="{Binding FileName}" FontSize="10" Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                                                    </StackPanel>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ListBox.ItemTemplate>
+                                    </ListBox>
+
+                                    <WrapPanel Margin="0,14,0,8">
+                                        <Button x:Name="ApplyLockScreenBtn" Content="Set Lock Screen" Style="{StaticResource PrimaryButton}" Click="ApplyLockScreen_Click" IsEnabled="False" Margin="0,0,8,0" ToolTip="Apply the previewed Smart Fill JPG to Windows Lock Screen (or export for Settings)"/>
+                                        <Button x:Name="RestorePreviousLockBtn" Content="Restore Previous" Style="{StaticResource SecondaryButton}" Click="RestorePreviousLock_Click" ToolTip="Restore the backed-up Lock Screen image from before MotionLock Studio"/>
+                                    </WrapPanel>
+                                    <TextBlock x:Name="LockApplyStatusText" Text="Select an item above to set as Lock Screen." FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap"/>
+                                    <TextBlock x:Name="LockCapabilityText" Text="" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,6,0,0" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+
+                        <!-- Honest Windows Lock Screen Boundary -->
+                        <Border Style="{StaticResource StudioCard}" Padding="14" Margin="0,0,0,16">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Windows does not support arbitrary video playback inside the secure PIN/sign-in screen through a public API. Use a static Smart Fill image here, and enable the Video Screensaver with 'On resume, display logon screen' for full-motion idle playback."
+                                           FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,14,0"/>
+                                <Button Grid.Column="1" Content="Windows Lock Settings" Style="{StaticResource SecondaryButton}" Click="OpenLockScreenSettings_Click" VerticalAlignment="Center"/>
+                            </Grid>
+                        </Border>
+
+                        <!-- Video Lock Screen (Experimental - Disabled by Default) -->
+                        <Border Style="{StaticResource StudioCard}" Padding="14">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Experimental Continuous Video Lock Screen" FontSize="13" FontWeight="SemiBold"/>
+                                    <TextBlock Grid.Column="1" x:Name="ExperimentalLockStatusBadge" Text="Disabled (Safe Default)" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center"/>
+                                </Grid>
+                                <TextBlock x:Name="ExperimentalLockDetailText"
+                                           Text="Disabled: CONDITIONAL GO — LogonUI XAML/SYSTEM injection is not activated on this machine without isolated Windows 11 26H2 VM verification."
+                                           FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+                                <WrapPanel>
+                                    <CheckBox x:Name="ExperimentalLockEnableCheck" Content="Enable Experimental Video Lock Screen (Blocked until verified)" IsChecked="False" Checked="ExperimentalLockEnable_Changed" Unchecked="ExperimentalLockEnable_Changed" Margin="0,0,16,6"/>
+                                    <Button Content="Test Standalone Renderer" Style="{StaticResource SecondaryButton}" Click="OpenRendererHarness_Click" Padding="12,6" Margin="0,0,8,6"/>
+                                    <Button Content="Restore Native Lock Screen" Style="{StaticResource SecondaryButton}" Click="RestoreNativeLockScreen_Click" Padding="12,6"/>
+                                </WrapPanel>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- 3. DESKTOP WALLPAPER -->
+                    <StackPanel x:Name="ViewDesktop" Visibility="Collapsed">
+                        <TextBlock Text="Desktop Wallpaper" FontSize="24" FontWeight="SemiBold"/>
+                        <TextBlock Text="Apply a photo or live video wallpaper, or enable automatic playlist rotation."
+                                   Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,20"/>
+
+                        <Grid Margin="0,0,0,16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="1.35*"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+
+                            <!-- Large Preview -->
+                            <Border Style="{StaticResource StudioCard}" Margin="0,0,8,0">
+                                <StackPanel>
+                                    <TextBlock x:Name="DesktopSelectedLabel" Text="Preview" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,10" TextTrimming="CharacterEllipsis"/>
+                                    <Border Background="#0B0D11" CornerRadius="8" Height="230" ClipToBounds="True" Padding="0">
+                                        <Grid Margin="0">
+                                            <Image x:Name="DesktopPreviewImage" Stretch="UniformToFill" Visibility="Collapsed"/>
+                                            <TextBlock x:Name="DesktopPreviewEmpty" Text="Select a photo or video from My Library" Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        </Grid>
+                                    </Border>
+
+                                    <WrapPanel Margin="0,14,0,0">
+                                        <Button x:Name="SetDesktopBtn" Content="Set as Desktop Wallpaper" Style="{StaticResource PrimaryButton}" Click="SetDesktopWallpaper_Click" Margin="0,0,8,8"/>
+                                        <Button x:Name="DesktopPauseBtn" Content="Pause" Style="{StaticResource SecondaryButton}" Click="PauseResumeDesktop_Click" IsEnabled="False" Margin="0,0,8,8"/>
+                                        <Button x:Name="DesktopStopBtn" Content="Stop Wallpaper" Style="{StaticResource SecondaryButton}" Click="StopDesktopWallpaper_Click" IsEnabled="False" Margin="0,0,8,8"/>
+                                        <Button Content="Restore Normal Desktop" Style="{StaticResource SecondaryButton}" Click="RestoreDesktop_Click" Margin="0,0,0,8"/>
+                                    </WrapPanel>
+
+                                    <Grid Margin="0,8,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="120"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Button x:Name="DesktopMuteBtn" Content="Muted" Style="{StaticResource SecondaryButton}" Click="DesktopMute_Click" Padding="10,4" Margin="0,0,10,0" ToolTip="Toggle audio mute for desktop wallpaper (muted by default)"/>
+                                        <Slider Grid.Column="1" x:Name="DesktopVolumeSlider" Minimum="0" Maximum="100" Value="0" VerticalAlignment="Center" ValueChanged="DesktopVolume_ValueChanged" ToolTip="Desktop wallpaper audio volume"/>
+                                        <TextBlock Grid.Column="2" x:Name="DesktopMediaInfoText" Text="No active desktop playback." FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="12,0,0,0" TextTrimming="CharacterEllipsis"/>
+                                    </Grid>
+                                    <TextBlock x:Name="DesktopPlaybackStatusText" Text="Status: Ready" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,6,0,0" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Select from Library -->
+                            <Border Style="{StaticResource StudioCard}" Grid.Column="1" Margin="8,0,0,0">
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="Select from Library" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                        <Button Grid.Column="1" Content="Import" Style="{StaticResource SecondaryButton}" Click="ImportAny_Click" Padding="10,5"/>
+                                    </Grid>
+                                    <ListBox x:Name="DesktopLibraryList"
+                                             Background="{DynamicResource BgSurfaceBrush}"
+                                             BorderBrush="{DynamicResource BorderSubtleBrush}"
+                                             BorderThickness="1"
+                                             Height="250"
+                                             SelectionChanged="DesktopLibraryList_SelectionChanged">
+                                        <ListBox.ItemTemplate>
+                                            <DataTemplate>
+                                                <Grid Margin="2,4">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="56"/>
+                                                        <ColumnDefinition Width="*"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <Image Source="{Binding ThumbnailPath}" Width="52" Height="32" Stretch="UniformToFill"/>
+                                                    <StackPanel Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding FileName}" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis"/>
+                                                        <TextBlock Text="{Binding MediaTypeLabel}" FontSize="10" Foreground="{DynamicResource TextMutedBrush}"/>
+                                                    </StackPanel>
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ListBox.ItemTemplate>
+                                    </ListBox>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+
+                        <!-- Multi-Monitor Configuration -->
+                        <Border Style="{StaticResource StudioCard}" Margin="0,0,0,16">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Multi-Monitor Layout" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" x:Name="IdentifyMonitorsBtn" Content="Detect / Identify Displays" Style="{StaticResource SecondaryButton}" Click="IdentifyMonitors_Click" Padding="10,5"/>
+                                </Grid>
+                                <WrapPanel>
+                                    <StackPanel Margin="0,0,16,6">
+                                        <TextBlock Text="Display Mode" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                                        <ComboBox x:Name="DesktopMonitorModeCombo" Width="180" Foreground="#111111" SelectionChanged="DesktopMonitorMode_SelectionChanged">
+                                            <ComboBoxItem Content="Primary Display Only" Tag="Primary"/>
+                                            <ComboBoxItem Content="Span / Mirror All Monitors" Tag="AllMonitors"/>
+                                            <ComboBoxItem Content="Independent Per-Monitor" Tag="PerMonitor"/>
+                                        </ComboBox>
+                                    </StackPanel>
+                                    <StackPanel x:Name="PerMonitorTargetPanel" Margin="0,0,16,6" Visibility="Collapsed">
+                                        <TextBlock Text="Target Monitor" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                                        <ComboBox x:Name="DesktopMonitorTargetCombo" Width="210" Foreground="#111111" DisplayMemberPath="DisplayLabel" SelectionChanged="DesktopMonitorTarget_SelectionChanged"/>
+                                    </StackPanel>
+                                    <StackPanel x:Name="PerMonitorStretchPanel" Margin="0,0,16,6" Visibility="Collapsed">
+                                        <TextBlock Text="Monitor Scaling" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                                        <ComboBox x:Name="DesktopMonitorStretchCombo" Width="150" Foreground="#111111" SelectionChanged="DesktopMonitorStretch_SelectionChanged">
+                                            <ComboBoxItem Content="Smart Fill" Tag="SmartFill"/>
+                                            <ComboBoxItem Content="Fit (Uniform)" Tag="Uniform"/>
+                                            <ComboBoxItem Content="Stretch (Fill)" Tag="Fill"/>
+                                        </ComboBox>
+                                    </StackPanel>
+                                </WrapPanel>
+                                <TextBlock x:Name="MonitorSummaryText" Text="" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Automatic Wallpaper Rotation & Playlist Editor -->
+                        <Border Style="{StaticResource StudioCard}">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Orientation="Horizontal">
+                                        <CheckBox x:Name="RotationEnabledCheck" Content="Enable Automatic Wallpaper Rotation" FontWeight="SemiBold" Checked="RotationOption_Changed" Unchecked="RotationOption_Changed" Margin="0,0,16,0"/>
+                                        <CheckBox x:Name="AutoResumeRotationCheck" Content="Resume on app launch" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Checked="AutoResumeRotation_Changed" Unchecked="AutoResumeRotation_Changed"/>
+                                    </StackPanel>
+                                    <TextBlock Grid.Column="1" x:Name="RotationStatusText" Text="Stopped" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                </Grid>
+
+                                <!-- Playlist Selector & Actions -->
+                                <WrapPanel Margin="0,0,0,10">
+                                    <ComboBox x:Name="PlaylistCombo" Width="190" Foreground="#111111" DisplayMemberPath="Name" SelectionChanged="PlaylistCombo_SelectionChanged" Margin="0,0,8,6"/>
+                                    <Button Content="New Playlist" Style="{StaticResource SecondaryButton}" Click="NewPlaylist_Click" Padding="10,5" Margin="0,0,6,6"/>
+                                    <Button Content="Rename" Style="{StaticResource SecondaryButton}" Click="RenamePlaylist_Click" Padding="10,5" Margin="0,0,6,6"/>
+                                    <Button x:Name="DeletePlaylistBtn" Content="Delete" Style="{StaticResource SecondaryButton}" Click="DeletePlaylist_Click" Padding="10,5" Margin="0,0,12,6"/>
+                                    <Button Content="Add Selected Media" Style="{StaticResource SecondaryButton}" Click="AddSelectedToPlaylist_Click" Padding="10,5" Margin="0,0,6,6"/>
+                                </WrapPanel>
+
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="1.2*"/>
+                                    </Grid.ColumnDefinitions>
+
+                                    <!-- Drag-and-Drop Reorderable Playlist Items -->
+                                    <StackPanel Margin="0,0,12,0">
+                                        <TextBlock Text="Playlist Items (drag &amp; drop to reorder)" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,6"/>
+                                        <ListBox x:Name="RotationPlaylistBox"
+                                                 Background="{DynamicResource BgSurfaceBrush}"
+                                                 BorderBrush="{DynamicResource BorderSubtleBrush}"
+                                                 BorderThickness="1"
+                                                 Height="145"
+                                                 AllowDrop="True"
+                                                 PreviewMouseLeftButtonDown="Playlist_PreviewMouseLeftButtonDown"
+                                                 PreviewMouseMove="Playlist_PreviewMouseMove"
+                                                 Drop="Playlist_Drop">
+                                            <ListBox.ItemTemplate>
+                                                <DataTemplate>
+                                                    <CheckBox Content="{Binding FileName}"
+                                                              IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                                              Checked="PlaylistItem_CheckedChanged"
+                                                              Unchecked="PlaylistItem_CheckedChanged"
+                                                              Margin="2"/>
+                                                </DataTemplate>
+                                            </ListBox.ItemTemplate>
+                                        </ListBox>
+                                        <WrapPanel Margin="0,6,0,0">
+                                            <Button Content="Up" Style="{StaticResource SecondaryButton}" Click="PlaylistMoveUp_Click" Padding="8,3" Margin="0,0,6,0"/>
+                                            <Button Content="Down" Style="{StaticResource SecondaryButton}" Click="PlaylistMoveDown_Click" Padding="8,3" Margin="0,0,6,0"/>
+                                            <Button Content="Remove" Style="{StaticResource SecondaryButton}" Click="PlaylistRemoveItem_Click" Padding="8,3"/>
+                                        </WrapPanel>
+                                    </StackPanel>
+
+                                    <!-- Order, Interval & Controls -->
+                                    <StackPanel Grid.Column="1" Margin="12,0,0,0">
+                                        <WrapPanel Margin="0,0,0,10">
+                                            <StackPanel Margin="0,0,16,6">
+                                                <TextBlock Text="Order" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                                                <ComboBox x:Name="RotationOrderCombo" Width="130" Foreground="#111111" SelectionChanged="RotationCombo_SelectionChanged">
+                                                    <ComboBoxItem Content="Sequential" Tag="Sequential"/>
+                                                    <ComboBoxItem Content="Shuffle" Tag="Shuffle"/>
+                                                </ComboBox>
+                                            </StackPanel>
+                                            <StackPanel Margin="0,0,12,6">
+                                                <TextBlock Text="Interval" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                                                <ComboBox x:Name="RotationIntervalCombo" Width="135" Foreground="#111111" SelectionChanged="RotationInterval_SelectionChanged">
+                                                    <ComboBoxItem Content="10 minutes" Tag="10"/>
+                                                    <ComboBoxItem Content="15 minutes" Tag="15"/>
+                                                    <ComboBoxItem Content="20 minutes" Tag="20"/>
+                                                    <ComboBoxItem Content="30 minutes" Tag="30"/>
+                                                    <ComboBoxItem Content="1 hour" Tag="60"/>
+                                                    <ComboBoxItem Content="Custom (min)" Tag="Custom"/>
+                                                </ComboBox>
+                                            </StackPanel>
+                                            <StackPanel x:Name="CustomIntervalPanel" Visibility="Collapsed" Margin="0,0,0,6">
+                                                <TextBlock Text="Minutes" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                                                <TextBox x:Name="CustomIntervalBox" Width="64" Text="5" Padding="6,4" TextChanged="CustomIntervalBox_TextChanged"/>
+                                            </StackPanel>
+                                        </WrapPanel>
+
+                                        <WrapPanel Margin="0,6,0,0">
+                                            <Button Content="Start Rotation" Style="{StaticResource PrimaryButton}" Click="StartRotation_Click" Margin="0,0,8,8"/>
+                                            <Button x:Name="SkipPrevBtn" Content="Prev" Style="{StaticResource SecondaryButton}" Click="SkipPrevRotation_Click" IsEnabled="False" Margin="0,0,8,8"/>
+                                            <Button x:Name="SkipNextBtn" Content="Next" Style="{StaticResource SecondaryButton}" Click="SkipNextRotation_Click" IsEnabled="False" Margin="0,0,8,8"/>
+                                            <Button x:Name="PauseRotationBtn" Content="Pause" Style="{StaticResource SecondaryButton}" Click="PauseRotation_Click" IsEnabled="False" Margin="0,0,8,8"/>
+                                            <Button x:Name="ResumeRotationBtn" Content="Resume" Style="{StaticResource SecondaryButton}" Click="ResumeRotation_Click" IsEnabled="False" Margin="0,0,8,8"/>
+                                            <Button x:Name="StopRotationBtn" Content="Stop" Style="{StaticResource SecondaryButton}" Click="StopRotation_Click" IsEnabled="False" Margin="0,0,0,8"/>
+                                        </WrapPanel>
+                                    </StackPanel>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- 4. SCREENSAVER -->
+                    <StackPanel x:Name="ViewScreensaver" Visibility="Collapsed">
+                        <TextBlock Text="Screensaver" FontSize="24" FontWeight="SemiBold"/>
+                        <TextBlock Text="Select a photo or video and configure Windows idle &amp; sign-in settings."
+                                   Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,20"/>
+
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="1.35*"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+
+                            <Border Style="{StaticResource StudioCard}" Margin="0,0,8,0">
+                                <StackPanel>
+                                    <TextBlock x:Name="SaverSelectedLabel" Text="Screensaver Preview" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,10" TextTrimming="CharacterEllipsis"/>
+                                    <Border Background="#0B0D11" CornerRadius="8" Height="240" ClipToBounds="True" Padding="0">
+                                        <Grid Margin="0">
+                                            <Image x:Name="SaverPreviewImage" Stretch="UniformToFill" Visibility="Collapsed"/>
+                                            <TextBlock x:Name="SaverPreviewEmpty" Text="Select a photo or video from Library" Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        </Grid>
+                                    </Border>
+
+                                    <WrapPanel Margin="0,14,0,0">
+                                        <Button Content="Set as Screensaver" Style="{StaticResource PrimaryButton}" Click="SetScreensaver_Click" Margin="0,0,8,8"/>
+                                        <Button Content="Test Screensaver" Style="{StaticResource SecondaryButton}" Click="TestScreensaver_Click" Margin="0,0,8,8"/>
+                                        <Button Content="Windows Idle &amp; Sign-In Settings" Style="{StaticResource SecondaryButton}" Click="OpenScreenSaverSettings_Click" Margin="0,0,0,8"/>
+                                    </WrapPanel>
+                                    <TextBlock Text="Enable 'On resume, display logon screen' in Windows Screen Saver Settings to lock with your native PIN."
+                                               FontSize="12" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource StudioCard}" Grid.Column="1" Margin="8,0,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="Choose from Library" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,10"/>
+                                    <ListBox x:Name="SaverLibraryList"
+                                             Background="{DynamicResource BgSurfaceBrush}"
+                                             BorderBrush="{DynamicResource BorderSubtleBrush}"
+                                             BorderThickness="1"
+                                             Height="280"
+                                             SelectionChanged="SaverLibraryList_SelectionChanged">
+                                        <ListBox.ItemTemplate>
+                                            <DataTemplate>
+                                                <Grid Margin="2,4">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="56"/>
+                                                        <ColumnDefinition Width="*"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <Image Source="{Binding ThumbnailPath}" Width="52" Height="32" Stretch="UniformToFill"/>
+                                                    <StackPanel Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding FileName}" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis"/>
+                                                        <TextBlock Text="{Binding MediaTypeLabel}" FontSize="10" Foreground="{DynamicResource TextMutedBrush}"/>
+                                                    </StackPanel>
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ListBox.ItemTemplate>
+                                    </ListBox>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+                    </StackPanel>
+
+                    <!-- 5. MY LIBRARY -->
+                    <StackPanel x:Name="ViewLibrary" Visibility="Collapsed">
+                        <Grid Margin="0,0,0,18">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Text="My Library" FontSize="24" FontWeight="SemiBold"/>
+                                <TextBlock Text="All imported photos and videos in one place."
+                                           Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,0"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="LibRefreshBtn" Content="Refresh" Style="{StaticResource SecondaryButton}" Click="LibRefresh_Click" Margin="0,0,8,0" ToolTip="Check for missing files and regenerate missing thumbnails"/>
+                                <Button Content="Import Photos" Style="{StaticResource SecondaryButton}" Click="ImportPhotos_Click" Margin="0,0,8,0"/>
+                                <Button Content="Import Videos" Style="{StaticResource PrimaryButton}" Click="ImportVideos_Click"/>
+                            </StackPanel>
+                        </Grid>
+
+                        <!-- Search & Filter -->
+                        <Grid Margin="0,0,0,14">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="LibrarySearchBox"
+                                     Background="{DynamicResource BgCardBrush}"
+                                     Foreground="{DynamicResource TextPrimaryBrush}"
+                                     BorderBrush="{DynamicResource BorderSubtleBrush}"
+                                     Padding="10,7"
+                                     FontSize="13"
+                                     TextChanged="LibrarySearchBox_TextChanged"/>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="12,0,0,0">
+                                <RadioButton x:Name="FilterAll" Content="All" GroupName="LibFilter" IsChecked="True" Style="{StaticResource NavButton}" Padding="12,6" Checked="LibraryFilter_Changed" Tag="All"/>
+                                <RadioButton x:Name="FilterPhotos" Content="Photos" GroupName="LibFilter" Style="{StaticResource NavButton}" Padding="12,6" Checked="LibraryFilter_Changed" Tag="Photos"/>
+                                <RadioButton x:Name="FilterVideos" Content="Videos" GroupName="LibFilter" Style="{StaticResource NavButton}" Padding="12,6" Checked="LibraryFilter_Changed" Tag="Videos"/>
+                            </StackPanel>
+                        </Grid>
+
+                        <!-- Thumbnail Grid -->
+                        <Border Style="{StaticResource StudioCard}" Padding="12" Margin="0,0,0,14">
+                            <ListBox x:Name="LibraryGrid"
+                                     Background="Transparent"
+                                     BorderThickness="0"
+                                     Height="320"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                     SelectionChanged="LibraryGrid_SelectionChanged">
+                                <ListBox.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <WrapPanel/>
+                                    </ItemsPanelTemplate>
+                                </ListBox.ItemsPanel>
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Background="{DynamicResource BgSurfaceBrush}"
+                                                BorderBrush="{DynamicResource BorderSubtleBrush}"
+                                                BorderThickness="1"
+                                                CornerRadius="8"
+                                                Padding="8"
+                                                Margin="6"
+                                                Width="190">
+                                            <StackPanel>
+                                                <Grid>
+                                                    <Image Source="{Binding ThumbnailPath}" Height="104" Stretch="UniformToFill"/>
+                                                    <Border Background="#CC000000" CornerRadius="4" Padding="6,2" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="6">
+                                                        <TextBlock Text="{Binding MediaTypeLabel}" FontSize="10" FontWeight="SemiBold" Foreground="#FFFFFF"/>
+                                                    </Border>
+                                                </Grid>
+                                                <TextBlock Text="{Binding FileName}" FontSize="12" FontWeight="Medium" Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" Margin="0,8,0,2"/>
+                                                <TextBlock Text="{Binding Resolution}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}"/>
+                                            </StackPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </Border>
+
+                        <!-- Quick Actions for Selected Library Item -->
+                        <Border Style="{StaticResource StudioCard}" Padding="14">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="LibrarySelectedInfo" Text="Select an item above to assign or remove it." VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis"/>
+                                <WrapPanel Grid.Column="1">
+                                    <Button x:Name="LibUseLockBtn" Content="Use for Lock Screen" Style="{StaticResource SecondaryButton}" Click="LibUseLock_Click" IsEnabled="False" Margin="0,0,8,0"/>
+                                    <Button x:Name="LibUseDesktopBtn" Content="Use for Desktop" Style="{StaticResource SecondaryButton}" Click="LibUseDesktop_Click" IsEnabled="False" Margin="0,0,8,0"/>
+                                    <Button x:Name="LibUseSaverBtn" Content="Use for Screensaver" Style="{StaticResource SecondaryButton}" Click="LibUseSaver_Click" IsEnabled="False" Margin="0,0,8,0"/>
+                                    <Button x:Name="LibDeleteBtn" Content="Delete" Style="{StaticResource SecondaryButton}" Click="LibDelete_Click" IsEnabled="False" ToolTip="Remove from My Library (keeps original file on disk)"/>
+                                </WrapPanel>
+                            </Grid>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- 7. PERFORMANCE BENCHMARK -->
+                    <StackPanel x:Name="ViewBenchmark" Visibility="Collapsed">
+                        <TextBlock Text="Performance Benchmark" FontSize="24" FontWeight="SemiBold"/>
+                        <TextBlock Text="Measure standalone H.264 decoder &amp; XAML WriteableBitmap presentation (5s warm-up + 60s measurement)."
+                                   Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,20"/>
+
+                        <Border Style="{StaticResource StudioCard}" Margin="0,0,0,16">
+                            <StackPanel>
+                                <TextBlock Text="Display &amp; Session Diagnostics" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                                <TextBlock x:Name="BenchDiagText" Text="Checking session..." FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource StudioCard}" Margin="0,0,0,16">
+                            <StackPanel>
+                                <WrapPanel Margin="0,0,0,12">
+                                    <StackPanel Margin="0,0,16,8">
+                                        <TextBlock Text="Profile" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                                        <ComboBox x:Name="BenchProfileCombo" Width="130" Foreground="#111111">
+                                            <ComboBoxItem Content="720p H.264" Tag="720p" IsSelected="True"/>
+                                            <ComboBoxItem Content="1080p H.264" Tag="1080p"/>
+                                            <ComboBoxItem Content="4K H.264" Tag="4K"/>
+                                        </ComboBox>
+                                    </StackPanel>
+                                    <StackPanel Margin="0,0,16,8">
+                                        <TextBlock Text="Rendering" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                                        <ComboBox x:Name="BenchRenderCombo" Width="170" Foreground="#111111">
+                                            <ComboBoxItem Content="Hardware (Default)" Tag="HW" IsSelected="True"/>
+                                            <ComboBoxItem Content="Software (WPF)" Tag="SW"/>
+                                        </ComboBox>
+                                    </StackPanel>
+                                    <StackPanel VerticalAlignment="Bottom" Margin="0,0,0,8">
+                                        <WrapPanel>
+                                            <Button x:Name="RunBenchBtn" Content="Run 60s Benchmark" Style="{StaticResource PrimaryButton}" Click="RunBenchmark_Click" Margin="0,0,8,0"/>
+                                            <Button x:Name="CancelBenchBtn" Content="Stop" Style="{StaticResource SecondaryButton}" Click="CancelBenchmark_Click" IsEnabled="False" Margin="0,0,8,0"/>
+                                            <Button x:Name="ExportBenchJsonBtn" Content="Export JSON" Style="{StaticResource SecondaryButton}" Click="ExportBenchJson_Click" IsEnabled="False" Margin="0,0,8,0"/>
+                                            <Button x:Name="ExportBenchCsvBtn" Content="Export CSV" Style="{StaticResource SecondaryButton}" Click="ExportBenchCsv_Click" IsEnabled="False"/>
+                                        </WrapPanel>
+                                    </StackPanel>
+                                </WrapPanel>
+
+                                <Border Background="#0B0D11" CornerRadius="8" Height="180" ClipToBounds="True" Margin="0,0,0,10">
+                                    <Image x:Name="BenchPreviewImage" Stretch="UniformToFill"/>
+                                </Border>
+                                <TextBlock x:Name="BenchResultText" Text="Ready. Select a video in Desktop Wallpaper or My Library first." FontFamily="Consolas" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- 6. MINIMAL SETTINGS -->
+                    <StackPanel x:Name="ViewSettings" Visibility="Collapsed">
+                        <TextBlock Text="Settings" FontSize="24" FontWeight="SemiBold"/>
+                        <TextBlock Text="Appearance, scaling, startup, and library storage."
+                                   Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,20"/>
+
+                        <Border Style="{StaticResource StudioCard}">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="200"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Theme" VerticalAlignment="Center" FontSize="13"/>
+                                    <ComboBox Grid.Column="1" x:Name="ThemeCombo" Width="180" HorizontalAlignment="Left" Foreground="#111111" SelectionChanged="ThemeCombo_SelectionChanged">
+                                        <ComboBoxItem Content="Dark" Tag="Dark"/>
+                                        <ComboBoxItem Content="Light" Tag="Light"/>
+                                        <ComboBoxItem Content="System" Tag="System"/>
+                                    </ComboBox>
+                                </Grid>
+
+                                <Grid Margin="0,0,0,14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="200"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Default scaling" VerticalAlignment="Center" FontSize="13"/>
+                                    <ComboBox Grid.Column="1" x:Name="StretchCombo" Width="180" HorizontalAlignment="Left" Foreground="#111111" SelectionChanged="StretchCombo_SelectionChanged">
+                                        <ComboBoxItem Content="Smart Fill" Tag="SmartFill"/>
+                                        <ComboBoxItem Content="Fit (Uniform)" Tag="Uniform"/>
+                                        <ComboBoxItem Content="Stretch (Fill)" Tag="Fill"/>
+                                    </ComboBox>
+                                </Grid>
+
+                                <CheckBox x:Name="StartWithWindowsCheck" Content="Startup with Windows" Margin="0,4,0,10" Checked="StartWithWindows_Changed" Unchecked="StartWithWindows_Changed"/>
+                                <CheckBox x:Name="HardwareAccelCheck" Content="Use hardware-accelerated video decoding (LibVLC)" Margin="0,0,0,10" Checked="HardwareAccel_Changed" Unchecked="HardwareAccel_Changed"/>
+                                <CheckBox x:Name="AllowFallbackCheck" Content="Allow safe fallback backdrop if Explorer WorkerW is unavailable" Margin="0,0,0,14" Checked="AllowFallback_Changed" Unchecked="AllowFallback_Changed"/>
+                                <Button Content="Show First-Run Guide" Style="{StaticResource SecondaryButton}" Click="ShowOnboarding_Click" HorizontalAlignment="Left" Margin="0,0,0,16"/>
+
+                                <TextBlock Text="Library storage location" FontSize="12" Foreground="{DynamicResource TextMutedBrush}"/>
+                                <TextBlock x:Name="SettingsStorageText" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,16" TextWrapping="Wrap"/>
+
+                                <TextBlock Text="Application version" FontSize="12" Foreground="{DynamicResource TextMutedBrush}"/>
+                                <TextBlock Text="MotionLock Studio 1.0.0" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,0"/>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </Grid>
+            </ScrollViewer>
+
+            <!-- Clean Status Bar -->
+            <Border Grid.Row="1"
+                    Background="{DynamicResource BgSurfaceBrush}"
+                    BorderBrush="{DynamicResource BorderSubtleBrush}"
+                    BorderThickness="0,1,0,0"
+                    Padding="20,9">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="StatusText" Text="Ready" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock Grid.Column="1" x:Name="StatusRightText" Text="Smart Fill Active" Foreground="{DynamicResource TextMutedBrush}" FontSize="11" VerticalAlignment="Center" Margin="16,0,0,0"/>
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+</Window>

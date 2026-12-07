@@ -1,0 +1,1089 @@
+using System.IO;
+using MotionLockStudio.Models;
+using MotionLockStudio.Services;
+using MotionLockStudio.Services.Experimental;
+
+namespace MotionLockStudio.Tests;
+
+public class CoreServiceTests : IDisposable
+{
+    private readonly string _tempDir;
+
+    public CoreServiceTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), "MotionLockStudioTests_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(_tempDir);
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            if (Directory.Exists(_tempDir))
+                Directory.Delete(_tempDir, recursive: true);
+        }
+        catch { }
+    }
+
+    [Fact]
+    public void SettingsStore_DefaultsAreSafe()
+    {
+        var defaults = new AppSettings();
+        Assert.True(defaults.Muted);
+        Assert.True(defaults.Loop);
+        Assert.False(defaults.StartWithWindows);
+        Assert.True(defaults.AllowDesktopFallback);
+        Assert.Equal("SmartFill", defaults.VideoStretchMode);
+    }
+
+    [Fact]
+    public void SettingsStore_RoundTripAndCorruptRecovery()
+    {
+        var path = Path.Combine(_tempDir, "settings.json");
+        var settings = new AppSettings
+        {
+            VideoPath = Path.Combine(_tempDir, "demo.mp4"),
+            Muted = false,
+            Loop = true,
+            VideoStretchMode = "InvalidMode"
+        };
+
+        SettingsStore.AddRecentVideo(settings, settings.VideoPath);
+        SettingsStore.SaveTo(settings, path);
+
+        var loaded = SettingsStore.LoadFrom(path);
+        Assert.False(loaded.Muted);
+        Assert.True(loaded.Loop);
+        Assert.Equal("SmartFill", loaded.VideoStretchMode);
+        Assert.Single(loaded.RecentVideos);
+
+        // Corrupt JSON should fall back to safe defaults without throwing.
+        File.WriteAllText(path, "{ broken json !!!");
+        var recovered = SettingsStore.LoadFrom(path);
+        Assert.True(recovered.Muted);
+        Assert.True(recovered.Loop);
+    }
+
+    [Theory]
+    [InlineData(new string[0], ScreensaverCommand.Normal, 0)]
+    [InlineData(new[] { "/s" }, ScreensaverCommand.StartFullScreen, 0)]
+    [InlineData(new[] { "-S" }, ScreensaverCommand.StartFullScreen, 0)]
+    [InlineData(new[] { "/c" }, ScreensaverCommand.Configure, 0)]
+    [InlineData(new[] { "/p:123456" }, ScreensaverCommand.Preview, 123456)]
+    [InlineData(new[] { "/p", "654321" }, ScreensaverCommand.Preview, 654321)]
+    public void ScreensaverArgsParser_ParsesExpectedModes(string[] args, ScreensaverCommand expectedCmd, long expectedHwnd)
+    {
+        var parsed = ScreensaverArgsParser.Parse(args);
+        Assert.Equal(expectedCmd, parsed.Command);
+        Assert.Equal(new IntPtr(expectedHwnd), parsed.PreviewHwnd);
+    }
+
+    [Fact]
+    public void VideoValidationService_ValidatesMissingEmptyAndValidFiles()
+    {
+        var missing = VideoValidationService.Validate(Path.Combine(_tempDir, "missing.mp4"));
+        Assert.False(missing.IsValid);
+
+        var emptyPath = Path.Combine(_tempDir, "empty.mp4");
+        File.WriteAllBytes(emptyPath, []);
+        var empty = VideoValidationService.Validate(emptyPath);
+        Assert.False(empty.IsValid);
+
+        var validPath = Path.Combine(_tempDir, "valid.mp4");
+        File.WriteAllBytes(validPath, new byte[2048]);
+        var valid = VideoValidationService.Validate(validPath);
+        Assert.True(valid.IsValid);
+        Assert.Equal("MP4", valid.Extension);
+        Assert.Equal("2 KB", valid.FormattedSize);
+    }
+
+    [Fact]
+    public void DesktopHostService_HandlesInvalidHandleSafely()
+    {
+        var host = new WorkerWDesktopHostService();
+        var result = host.Attach(IntPtr.Zero, allowFallback: true);
+        Assert.False(result.Success);
+        Assert.Equal(DesktopHostMode.None, result.Mode);
+
+        // DetachAndRestore should never throw on zero handles.
+        host.DetachAndRestore(IntPtr.Zero, IntPtr.Zero, DesktopHostMode.None);
+    }
+
+    [Fact]
+    public void VlcEngineService_InitializesCleanly()
+    {
+        var vlc = VlcEngineService.GetOrCreate(hardwareAcceleration: true);
+        Assert.NotNull(vlc);
+    }
+
+    [Fact]
+    public void VideoScalingService_4K16By9_On_1080p16By9_HasNoCropOrBars()
+    {
+        var layout = VideoScalingService.CalculateLayout(3840, 2160, 1920, 1080, VideoScalingMode.SmartFill);
+        Assert.Equal(0.5, layout.ScaleFactor, 3);
+        Assert.Equal(3840, layout.CropWidth);
+        Assert.Equal(2160, layout.CropHeight);
+        Assert.Equal(0, layout.CropLeft);
+        Assert.Equal(0, layout.CropTop);
+        Assert.Null(layout.LibVlcCropGeometry);
+        Assert.Null(layout.LibVlcAspectRatio);
+        Assert.False(layout.HasBlackBars);
+        Assert.False(layout.IsDistorted);
+    }
+
+    [Fact]
+    public void VideoScalingService_16By9_On_16By10_CropsLeftRightSymmetrically()
+    {
+        var layout = VideoScalingService.CalculateLayout(3840, 2160, 2880, 1800, VideoScalingMode.SmartFill);
+        Assert.Equal(3456, layout.CropWidth);
+        Assert.Equal(2160, layout.CropHeight);
+        Assert.Equal(192, layout.CropLeft);
+        Assert.Equal(0, layout.CropTop);
+        Assert.Equal("8:5", layout.LibVlcCropGeometry);
+        Assert.Null(layout.LibVlcAspectRatio);
+        Assert.False(layout.HasBlackBars);
+        Assert.False(layout.IsDistorted);
+    }
+
+    [Fact]
+    public void VideoScalingService_16By9_On_Ultrawide21By9_CropsTopBottomSymmetrically()
+    {
+        var layout = VideoScalingService.CalculateLayout(3840, 2160, 3440, 1440, VideoScalingMode.SmartFill);
+        Assert.Equal(3840, layout.CropWidth);
+        Assert.True(layout.CropHeight < 2160);
+        Assert.Equal(0, layout.CropLeft);
+        Assert.True(layout.CropTop > 0);
+        Assert.Equal("43:18", layout.LibVlcCropGeometry);
+        Assert.Null(layout.LibVlcAspectRatio);
+        Assert.False(layout.HasBlackBars);
+        Assert.False(layout.IsDistorted);
+    }
+
+    [Fact]
+    public void VideoScalingService_16By9_On_Portrait_CropsLeftRightSymmetrically()
+    {
+        var layout = VideoScalingService.CalculateLayout(1920, 1080, 1080, 1920, VideoScalingMode.SmartFill);
+        Assert.Equal(608, layout.CropWidth);
+        Assert.Equal(1080, layout.CropHeight);
+        Assert.Equal(656, layout.CropLeft);
+        Assert.Equal(0, layout.CropTop);
+        Assert.Equal("9:16", layout.LibVlcCropGeometry);
+        Assert.False(layout.HasBlackBars);
+        Assert.False(layout.IsDistorted);
+    }
+
+    [Fact]
+    public void VideoScalingService_UniformAndFillModes_BehaveCorrectly()
+    {
+        var uniform = VideoScalingService.CalculateLayout(3840, 2160, 2880, 1800, VideoScalingMode.Uniform);
+        Assert.True(uniform.HasBlackBars);
+        Assert.False(uniform.IsDistorted);
+        Assert.Null(uniform.LibVlcCropGeometry);
+        Assert.Null(uniform.LibVlcAspectRatio);
+
+        var fill = VideoScalingService.CalculateLayout(3840, 2160, 2880, 1800, VideoScalingMode.Fill);
+        Assert.False(fill.HasBlackBars);
+        Assert.True(fill.IsDistorted);
+        Assert.Null(fill.LibVlcCropGeometry);
+        Assert.Equal("2880:1800", fill.LibVlcAspectRatio);
+    }
+
+    [Fact]
+    public void LockScreenFrameService_CropAndSaveBgraFrame_CropsToTargetAspectRatio()
+    {
+        // 16:9 synthetic frame (320x180) cropped for a 16:10 display (2880x1800) -> 288x180 JPG
+        int srcW = 320, srcH = 180;
+        var pixels = new byte[srcW * srcH * 4];
+        for (int i = 0; i < pixels.Length; i += 4)
+        {
+            pixels[i] = 40;     // B
+            pixels[i + 1] = 20; // G
+            pixels[i + 2] = 200;// R
+            pixels[i + 3] = 255;// A
+        }
+
+        var outPath = Path.Combine(_tempDir, "cropped_16_10.jpg");
+        var (outW, outH) = LockScreenFrameService.CropAndSaveBgraFrame(
+            pixels, srcW, srcH, 2880, 1800, outPath);
+
+        Assert.True(File.Exists(outPath));
+        Assert.True(new FileInfo(outPath).Length > 0);
+        Assert.Equal(288, outW);
+        Assert.Equal(180, outH);
+    }
+
+    [Fact]
+    public async Task LockScreenFrameService_ExtractsRealFrameFromSampleVideoIfPresent()
+    {
+        var sample = Environment.GetEnvironmentVariable("MOTIONLOCK_TEST_VIDEO");
+        if (string.IsNullOrWhiteSpace(sample) || !File.Exists(sample)) return;
+
+        var outPath = Path.Combine(_tempDir, "real_frame.jpg");
+        var info = await LockScreenFrameService.ExtractFrameAsync(
+            sample, TimeSpan.FromSeconds(2), 2880, 1800, outPath);
+
+        Assert.True(File.Exists(outPath));
+        Assert.True(new FileInfo(outPath).Length > 10_000);
+        // Cropped to 16:10 (2880x1800) aspect ratio (accounting for decoder macroblock alignment)
+        double aspect = (double)info.Width / info.Height;
+        Assert.InRange(aspect, 1.59, 1.61);
+        Assert.True(info.Width >= 3400 && info.Height >= 2160);
+    }
+
+    [Fact]
+    public async Task WindowsLockScreenService_ReportsMissingAndValidStatusCleanly()
+    {
+        var missing = await WindowsLockScreenService.ApplyOrExportAsync(
+            Path.Combine(_tempDir, "nope.jpg"),
+            Path.Combine(_tempDir, "export.jpg"),
+            openSettingsIfManual: false);
+        Assert.Equal(LockScreenApplyStatus.Failed, missing.Status);
+
+        var srcJpg = Path.Combine(_tempDir, "src.jpg");
+        var pixels = new byte[160 * 90 * 4];
+        LockScreenFrameService.CropAndSaveBgraFrame(pixels, 160, 90, 160, 90, srcJpg);
+
+        var exportJpg = Path.Combine(_tempDir, "exported.jpg");
+        var result = await WindowsLockScreenService.ApplyOrExportAsync(
+            srcJpg, exportJpg, openSettingsIfManual: false);
+
+        Assert.True(File.Exists(exportJpg));
+        Assert.True(result.Status is LockScreenApplyStatus.AppliedProgrammatically or LockScreenApplyStatus.ExportedForManualSelection);
+        Assert.False(string.IsNullOrWhiteSpace(result.Message));
+    }
+
+    [Fact]
+    public void MediaLibraryService_ImportQueryDeleteAndPersistence()
+    {
+        var photoPath = Path.Combine(_tempDir, "sunset.jpg");
+        LockScreenFrameService.CropAndSaveBgraFrame(new byte[320 * 180 * 4], 320, 180, 320, 180, photoPath);
+
+        var videoPath = Path.Combine(_tempDir, "race.mp4");
+        File.WriteAllBytes(videoPath, new byte[1024]);
+
+        var libPath = Path.Combine(_tempDir, "library.json");
+        var legacy = new AppSettings { VideoPath = videoPath };
+        var lib = MediaLibraryService.LoadFrom(libPath, legacy);
+        Assert.Single(lib);
+        Assert.Equal(MediaKind.Video, lib[0].MediaType);
+
+        var photoItem = MediaLibraryService.CreateItemMetadataOnly(photoPath);
+        Assert.Equal(MediaKind.Photo, photoItem.MediaType);
+        Assert.Equal("320 × 180", photoItem.Resolution);
+        lib.Add(photoItem);
+        MediaLibraryService.SaveTo(lib, libPath);
+
+        var reloaded = MediaLibraryService.LoadFrom(libPath);
+        Assert.Equal(2, reloaded.Count);
+        Assert.Single(MediaLibraryService.Query(reloaded, null, MediaFilter.Photos));
+        Assert.Single(MediaLibraryService.Query(reloaded, "race", MediaFilter.Videos));
+
+        // Delete from library metadata must not delete source file
+        reloaded.RemoveAll(i => i.Id == photoItem.Id);
+        MediaLibraryService.SaveTo(reloaded, libPath);
+        Assert.True(File.Exists(photoPath));
+    }
+
+    [Fact]
+    public void StaticWallpaperService_PreparePhotoWithSmartFillCropsToTargetAspect()
+    {
+        var srcPhoto = Path.Combine(_tempDir, "wide.jpg");
+        LockScreenFrameService.CropAndSaveBgraFrame(new byte[320 * 180 * 4], 320, 180, 320, 180, srcPhoto);
+
+        var outPhoto = Path.Combine(_tempDir, "prepared_16_10.jpg");
+        StaticWallpaperService.PreparePhotoForDisplay(srcPhoto, outPhoto, 2880, 1800, VideoScalingMode.SmartFill);
+
+        Assert.True(File.Exists(outPhoto));
+        var meta = MediaLibraryService.CreateItemMetadataOnly(outPhoto);
+        Assert.Equal(288, meta.Width);
+        Assert.Equal(180, meta.Height);
+    }
+
+    [Fact]
+    public async Task WallpaperRotationService_SequentialShufflePauseResumeStop()
+    {
+        var p1 = Path.Combine(_tempDir, "p1.jpg");
+        var p2 = Path.Combine(_tempDir, "p2.jpg");
+        var v1 = Path.Combine(_tempDir, "v1.mp4");
+        LockScreenFrameService.CropAndSaveBgraFrame(new byte[160 * 90 * 4], 160, 90, 160, 90, p1);
+        LockScreenFrameService.CropAndSaveBgraFrame(new byte[160 * 90 * 4], 160, 90, 160, 90, p2);
+        File.WriteAllBytes(v1, new byte[512]);
+
+        var playlist = new List<MediaLibraryItem>
+        {
+            MediaLibraryService.CreateItemMetadataOnly(p1),
+            MediaLibraryService.CreateItemMetadataOnly(p2),
+            MediaLibraryService.CreateItemMetadataOnly(v1)
+        };
+
+        var switched = new List<string>();
+        using var svc = new WallpaperRotationService();
+
+        // Accelerated interval (80ms) to verify sequential switching, pause, resume, stop
+        svc.Start(playlist, "Sequential", TimeSpan.FromMilliseconds(80), item =>
+        {
+            switched.Add(item.FileName);
+            return Task.CompletedTask;
+        });
+
+        await Task.Delay(300);
+        Assert.True(switched.Count >= 3);
+        Assert.Equal("p1.jpg", switched[0]);
+        Assert.Equal("p2.jpg", switched[1]);
+        Assert.Equal("v1.mp4", switched[2]);
+
+        svc.Pause();
+        Assert.Equal(RotationState.Paused, svc.State);
+        int countAtPause = switched.Count;
+        await Task.Delay(200);
+        Assert.Equal(countAtPause, switched.Count);
+
+        svc.Resume();
+        Assert.Equal(RotationState.Running, svc.State);
+        await Task.Delay(180);
+        Assert.True(switched.Count > countAtPause);
+
+        svc.Stop();
+        Assert.Equal(RotationState.Stopped, svc.State);
+
+        // Shuffle mode never repeats same item consecutively
+        var shuffleSwitched = new List<string>();
+        svc.Start(playlist, "Shuffle", TimeSpan.FromMilliseconds(60), item =>
+        {
+            shuffleSwitched.Add(item.FileName);
+            return Task.CompletedTask;
+        });
+        await Task.Delay(260);
+        svc.Stop();
+        for (int i = 1; i < shuffleSwitched.Count; i++)
+            Assert.NotEqual(shuffleSwitched[i - 1], shuffleSwitched[i]);
+    }
+
+    [Fact]
+    public void SettingsStore_PersistsRotationPlaylistAndIntervals()
+    {
+        var path = Path.Combine(_tempDir, "rotation_settings.json");
+        var settings = new AppSettings
+        {
+            ThemeMode = "Light",
+            RotationEnabled = true,
+            RotationOrder = "Shuffle",
+            RotationIntervalMinutes = 20,
+            RotationPlaylistIds = ["id1", "id2"]
+        };
+
+        SettingsStore.SaveTo(settings, path);
+        var loaded = SettingsStore.LoadFrom(path);
+
+        Assert.Equal("Light", loaded.ThemeMode);
+        Assert.True(loaded.RotationEnabled);
+        Assert.Equal("Shuffle", loaded.RotationOrder);
+        Assert.Equal(20, loaded.RotationIntervalMinutes);
+        Assert.Equal(2, loaded.RotationPlaylistIds.Count);
+    }
+
+    [Fact]
+    public async Task SingleInstanceService_SecondLaunchSignalsExistingInstance()
+    {
+        using var primary = new SingleInstanceService();
+        using var activated = new ManualResetEventSlim(false);
+
+        bool acquiredFirst = primary.TryAcquirePrimary(() => activated.Set());
+        Assert.True(acquiredFirst);
+
+        using var secondary = new SingleInstanceService();
+        bool acquiredSecond = secondary.TryAcquirePrimary(() => { });
+        Assert.False(acquiredSecond);
+
+        SingleInstanceService.SignalExistingInstance();
+        bool signaled = await Task.Run(() => activated.Wait(TimeSpan.FromSeconds(3)));
+        Assert.True(signaled);
+    }
+
+    [Fact]
+    public void MainWindow_NormalStartup_NoAutoPlayback_NoExtraWindows_NavigationSafe()
+    {
+        Exception? threadEx = null;
+        var done = new ManualResetEventSlim(false);
+
+        var staThread = new Thread(() =>
+        {
+            try
+            {
+                if (System.Windows.Application.Current is null)
+                {
+                    var app = new App();
+                    app.InitializeComponent();
+                }
+
+                // Even if settings had RotationEnabled=true, normal startup must NOT start playback or rotation.
+                var main = new MainWindow("Home");
+                Assert.False(main.IsDesktopPlaybackActive);
+                Assert.False(main.IsTestScreensaverActive);
+                Assert.False(main.IsRotationActive);
+                Assert.Empty(main.OwnedWindows);
+
+                // Navigating across all 6 sections must not start playback or create windows.
+                foreach (var tab in new[] { "LockScreen", "Desktop", "Screensaver", "Library", "Settings", "Home" })
+                {
+                    main.SelectTab(tab);
+                    Assert.False(main.IsDesktopPlaybackActive);
+                    Assert.False(main.IsTestScreensaverActive);
+                    Assert.False(main.IsRotationActive);
+                    Assert.Empty(main.OwnedWindows);
+                }
+
+                // Closing MainWindow cleans up everything.
+                main.StopDesktopVideoWindow();
+                main.Close();
+                Assert.False(main.IsDesktopPlaybackActive);
+                Assert.False(main.IsRotationActive);
+            }
+            catch (Exception ex)
+            {
+                threadEx = ex;
+            }
+            finally
+            {
+                done.Set();
+            }
+        });
+        staThread.SetApartmentState(ApartmentState.STA);
+        staThread.Start();
+
+        Assert.True(done.Wait(TimeSpan.FromSeconds(15)));
+        Assert.Null(threadEx);
+    }
+
+    [Fact]
+    public void ExperimentalLockScreenGate_DefaultsOff_AndBlocksUnsafeStates()
+    {
+        var settings = new AppSettings();
+        Assert.False(settings.ExperimentalVideoLockEnabled);
+
+        // 1. Missing UI elements only blocks when BOTH LockLogonImage and SwapLockLogonImage are absent
+        var missingBoth = ExperimentalLockScreenGateService.EvaluateCompatibility(
+            settings, overrideOsBuild: "26300", overrideLockImagePresent: false, overrideSwapImagePresent: false);
+        Assert.False(missingBoth.CanActivate);
+        Assert.Equal(LockEngineGateStatus.BlockedMissingUiElements, missingBoth.Status);
+        Assert.False(settings.ExperimentalVideoLockEnabled);
+
+        // 1b. Presence of LockLogonImage alone (OR logic) satisfies UI marker check, still blocked pending isolated VM verification
+        var lockOnly = ExperimentalLockScreenGateService.EvaluateCompatibility(
+            settings, overrideOsBuild: "26300", overrideLockImagePresent: true, overrideSwapImagePresent: false);
+        Assert.False(lockOnly.CanActivate);
+        Assert.Equal(LockEngineGateStatus.BlockedRequiresIsolatedVerification, lockOnly.Status);
+        Assert.True(lockOnly.LockLogonImageFound);
+        Assert.False(lockOnly.SwapLockLogonImageFound);
+
+        // 2. OS build change automatically disables experimental feature
+        settings.ExperimentalVideoLockEnabled = true;
+        settings.ExperimentalLockLastOsBuild = "26100";
+        var buildChanged = ExperimentalLockScreenGateService.EvaluateCompatibility(
+            settings, overrideOsBuild: "26300", overrideLockImagePresent: true, overrideSwapImagePresent: true);
+        Assert.False(buildChanged.CanActivate);
+        Assert.Equal(LockEngineGateStatus.BlockedUnsupportedBuild, buildChanged.Status);
+        Assert.False(settings.ExperimentalVideoLockEnabled);
+
+        // 3. Invalid video path disables and records failure
+        settings.ExperimentalVideoLockEnabled = true;
+        settings.ExperimentalLockVideoPath = Path.Combine(_tempDir, "missing.mp4");
+        Assert.False(ExperimentalLockScreenGateService.ValidateVideoOrDisable(settings));
+        Assert.False(settings.ExperimentalVideoLockEnabled);
+
+        // 4. Repeated decoder failures trip crash guard and restore native
+        settings.ExperimentalVideoLockEnabled = true;
+        ExperimentalLockScreenGateService.RecordDecoderFailure(settings, "Simulated decoder failure 1");
+        ExperimentalLockScreenGateService.RecordDecoderFailure(settings, "Simulated decoder failure 2");
+        var crashReport = ExperimentalLockScreenGateService.EvaluateCompatibility(
+            settings, overrideOsBuild: "26300", overrideLockImagePresent: true, overrideSwapImagePresent: true);
+        Assert.False(crashReport.CanActivate);
+        Assert.Equal(LockEngineGateStatus.BlockedCrashGuard, crashReport.Status);
+
+        // 5. DisableAndRestoreNative resets crash guard and keeps feature OFF
+        ExperimentalLockScreenGateService.DisableAndRestoreNative(settings);
+        Assert.False(settings.ExperimentalVideoLockEnabled);
+        Assert.Equal(0, settings.ExperimentalLockCrashCount);
+    }
+
+    [Fact]
+    public async Task WindowsExperimentalLockScreenRenderer_EnforcesGateAndSafeRecovery()
+    {
+        var settings = new AppSettings();
+        using var renderer = new WindowsExperimentalLockScreenRenderer(settings);
+
+        Assert.False(renderer.IsVerifiedRuntimeSupported);
+        Assert.Equal(LockScreenRendererState.Inactive, renderer.State);
+
+        // Missing video trips FailedRestored
+        var missingConfig = new LockScreenRendererConfig(
+            Path.Combine(_tempDir, "missing.mp4"),
+            LockScreenRenderProfile.Profile720p,
+            HardwareDecode: false,
+            Muted: true,
+            Loop: true,
+            DimPercent: 15);
+        settings.ExperimentalLockVideoPath = missingConfig.VideoPath;
+        bool startedMissing = await renderer.TryStartAsync(missingConfig);
+        Assert.False(startedMissing);
+        Assert.Equal(LockScreenRendererState.FailedRestored, renderer.State);
+
+        // Valid video still gated (GatedBlocked) because runtime is unverified
+        var validVideo = Path.Combine(_tempDir, "valid.mp4");
+        File.WriteAllBytes(validVideo, new byte[1024]);
+        settings.ExperimentalLockVideoPath = validVideo;
+        var validConfig = missingConfig with { VideoPath = validVideo, Profile = LockScreenRenderProfile.Profile1080p };
+        bool startedValid = await renderer.TryStartAsync(validConfig);
+        Assert.False(startedValid);
+        Assert.Equal(LockScreenRendererState.GatedBlocked, renderer.State);
+
+        // EmergencyDisable and RestoreNativeBackgroundAsync return cleanly to Inactive
+        renderer.EmergencyDisable();
+        Assert.Equal(LockScreenRendererState.Inactive, renderer.State);
+
+        await renderer.RestoreNativeBackgroundAsync();
+        Assert.Equal(LockScreenRendererState.Inactive, renderer.State);
+    }
+
+    [Fact]
+    public void LockScreenFrameRingBuffer_SynchronizesAndTracksDrops()
+    {
+        var rb = new LockScreenFrameRingBuffer(4, 2); // 32 bytes per frame
+        var frame1 = Enumerable.Repeat((byte)0x11, 32).ToArray();
+        var frame2 = Enumerable.Repeat((byte)0x22, 32).ToArray();
+        var outBuf = new byte[32];
+
+        Assert.False(rb.TryConsumeLatestFrame(outBuf, out _));
+
+        rb.PublishFrame(frame1);
+        rb.PublishFrame(frame2); // Overwrites unread frame1 -> 1 dropped
+        Assert.Equal(1, rb.DroppedFrames);
+        Assert.Equal(2, rb.PublishedFrames);
+
+        Assert.True(rb.TryConsumeLatestFrame(outBuf, out long seq));
+        Assert.Equal(2, seq);
+        Assert.Equal(0x22, outBuf[0]);
+        Assert.False(rb.TryConsumeLatestFrame(outBuf, out _));
+
+        // Zero-copy slot leasing + backpressure signal
+        Assert.True(rb.WaitForBackpressure(50, CancellationToken.None));
+        var slot = rb.AcquireWriteSlot();
+        Array.Fill(slot, (byte)0x55);
+        rb.CommitWriteSlot();
+        Assert.False(rb.WaitForBackpressure(10, CancellationToken.None)); // unread frame blocks backpressure
+        Assert.True(rb.TryBeginReadLatest(out var readSpan, out long seq3));
+        Assert.Equal(3, seq3);
+        Assert.Equal(0x55, readSpan[0]);
+        rb.EndReadLatest();
+        Assert.True(rb.WaitForBackpressure(50, CancellationToken.None)); // consumed -> unblocked
+    }
+
+    private sealed class FakeFrameSource : ILockScreenFrameSource
+    {
+        public int TargetWidth => 16;
+        public int TargetHeight => 9;
+        public bool IsOpen { get; private set; }
+        public bool FailOpen { get; set; }
+        public bool FailRead { get; set; }
+        public int RemainingBeforeEos { get; set; } = 2;
+
+        public bool Open(string videoPath, LockScreenRenderProfile profile, bool hardwareDecode, out string error)
+        {
+            if (FailOpen) { error = "Simulated open failure"; return false; }
+            IsOpen = true;
+            error = string.Empty;
+            return true;
+        }
+
+        public bool TryReadNextFrame(Span<byte> bgraDestination, out bool endOfStream)
+        {
+            if (FailRead) { endOfStream = false; return false; }
+            if (RemainingBeforeEos <= 0) { endOfStream = true; return false; }
+            RemainingBeforeEos--;
+            bgraDestination.Fill(0x7F);
+            endOfStream = false;
+            return true;
+        }
+
+        public bool Rewind() { RemainingBeforeEos = 2; return true; }
+        public void Dispose() { IsOpen = false; }
+    }
+
+    private sealed class FakeXamlTarget : IXamlBackgroundTarget
+    {
+        public bool IsAttached { get; private set; }
+        public bool OriginalRestored { get; private set; }
+        public bool FailCapture { get; set; }
+        public bool FailApply { get; set; }
+        public int AppliedFrames { get; private set; }
+
+        public bool CaptureOriginalState()
+        {
+            if (FailCapture) return false;
+            IsAttached = true;
+            OriginalRestored = false;
+            return true;
+        }
+
+        public bool ApplyFrame(int width, int height, ReadOnlySpan<byte> bgraPixels)
+        {
+            if (FailApply) return false;
+            AppliedFrames++;
+            return true;
+        }
+
+        public bool RestoreOriginalState()
+        {
+            IsAttached = false;
+            OriginalRestored = true;
+            return true;
+        }
+    }
+
+    [Fact]
+    public void ExperimentalLockScreenSessionController_LoopsAndRecoversSafely()
+    {
+        var videoPath = Path.Combine(_tempDir, "h264_test.mp4");
+        File.WriteAllBytes(videoPath, new byte[512]);
+        var settings = new AppSettings { ExperimentalLockVideoPath = videoPath };
+        var config = new LockScreenRendererConfig(videoPath, LockScreenRenderProfile.Profile720p, false, true, true, 15);
+
+        // 1. Happy path + EOS loop rewind
+        var source = new FakeFrameSource { RemainingBeforeEos = 1 };
+        var target = new FakeXamlTarget();
+        using (var ctrl = new ExperimentalLockScreenSessionController(settings, source, target))
+        {
+            Assert.True(ctrl.StartSession(config));
+            Assert.Equal(LockScreenRendererState.Active, ctrl.State);
+            Assert.True(ctrl.StepDecoderAndPresent(loop: true)); // frame 1
+            Assert.True(ctrl.StepDecoderAndPresent(loop: true)); // EOS -> Rewind -> frame 2
+            Assert.Equal(2, target.AppliedFrames);
+        }
+        Assert.True(target.OriginalRestored);
+
+        // 2. Decoder failure triggers crash guard + restores original background
+        var failSource = new FakeFrameSource { FailRead = true };
+        var failTarget = new FakeXamlTarget();
+        using (var ctrl2 = new ExperimentalLockScreenSessionController(settings, failSource, failTarget))
+        {
+            Assert.True(ctrl2.StartSession(config));
+            Assert.False(ctrl2.StepDecoderAndPresent(loop: true));
+            Assert.Equal(LockScreenRendererState.FailedRestored, ctrl2.State);
+            Assert.True(failTarget.OriginalRestored);
+            Assert.True(settings.ExperimentalLockCrashCount >= 1);
+        }
+    }
+
+    [Fact]
+    public void NativeMediaFoundationFrameSource_HandlesInvalidMediaCleanly()
+    {
+        using var src = new NativeMediaFoundationFrameSource();
+        bool ok = src.Open(
+            Path.Combine(_tempDir, "nonexistent_h264.mp4"),
+            LockScreenRenderProfile.Profile720p,
+            hardwareDecode: false,
+            out string err);
+
+        Assert.False(ok);
+        Assert.False(src.IsOpen);
+        Assert.False(string.IsNullOrWhiteSpace(err));
+    }
+
+    [Fact]
+    public async Task NativeMediaFoundationFrameSource_DecodesH264FramesLoopsAndCancels()
+    {
+        var sample = Environment.GetEnvironmentVariable("MOTIONLOCK_TEST_VIDEO");
+        if (string.IsNullOrWhiteSpace(sample) || !File.Exists(sample)) return;
+
+        var h264Path = Path.Combine(_tempDir, "test_720p_h264.mp4");
+        bool transcoded = await ExperimentalLockScreenGateService.PrepareCompatibleH264CacheAsync(
+            sample, h264Path, LockScreenRenderProfile.Profile720p);
+        Assert.True(transcoded);
+
+        using var src = new NativeMediaFoundationFrameSource();
+        bool opened = src.Open(h264Path, LockScreenRenderProfile.Profile720p, hardwareDecode: true, out string err);
+        Assert.True(opened, err);
+        Assert.True(src.IsOpen);
+
+        var buf = new byte[1280 * 720 * 4];
+        Assert.True(src.TryReadNextFrame(buf, out bool eos1));
+        Assert.False(eos1);
+        long t1 = src.LastTimestampMs;
+
+        Assert.True(src.TryReadNextFrame(buf, out bool eos2));
+        Assert.False(eos2);
+        Assert.True(src.LastTimestampMs >= t1);
+
+        Assert.True(src.Rewind());
+        Assert.True(src.TryReadNextFrame(buf, out _));
+
+        // Cancellation stops subsequent reads cleanly
+        src.Cancel();
+        Assert.False(src.TryReadNextFrame(buf, out _));
+    }
+
+    [Fact]
+    public void WpfWriteableBitmapXamlTarget_ScalingDeviceLossAndRestore()
+    {
+        Exception? threadEx = null;
+        var done = new ManualResetEventSlim(false);
+
+        var t = new Thread(() =>
+        {
+            try
+            {
+                var origBmp = new System.Windows.Media.Imaging.WriteableBitmap(
+                    16, 16, 96, 96, System.Windows.Media.PixelFormats.Bgra32, null);
+                var img = new System.Windows.Controls.Image
+                {
+                    Source = origBmp,
+                    Stretch = System.Windows.Media.Stretch.Uniform
+                };
+
+                var target = new WpfWriteableBitmapXamlTarget(img);
+                Assert.True(target.CaptureOriginalState());
+
+                target.ApplyScalingMode(VideoScalingMode.SmartFill);
+                Assert.Equal(System.Windows.Media.Stretch.UniformToFill, target.ActiveStretch);
+                target.ApplyScalingMode(VideoScalingMode.Uniform);
+                Assert.Equal(System.Windows.Media.Stretch.Uniform, target.ActiveStretch);
+                target.ApplyScalingMode(VideoScalingMode.Fill);
+                Assert.Equal(System.Windows.Media.Stretch.Fill, target.ActiveStretch);
+
+                // 720p and 1080p frame updates
+                var frame720 = new byte[1280 * 720 * 4];
+                Assert.True(target.ApplyFrame(1280, 720, frame720));
+                var frame1080 = new byte[1920 * 1080 * 4];
+                Assert.True(target.ApplyFrame(1920, 1080, frame1080));
+                Assert.Equal(2, target.FramesApplied);
+
+                // Device loss returns false
+                target.SimulateDeviceLoss = true;
+                Assert.False(target.ApplyFrame(1920, 1080, frame1080));
+
+                // Restore original background
+                Assert.True(target.RestoreOriginalState());
+                Assert.Same(origBmp, img.Source);
+                Assert.Equal(System.Windows.Media.Stretch.Uniform, img.Stretch);
+            }
+            catch (Exception ex) { threadEx = ex; }
+            finally { done.Set(); }
+        });
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+
+        Assert.True(done.Wait(TimeSpan.FromSeconds(10)));
+        Assert.Null(threadEx);
+    }
+
+    [Fact]
+    public void CleanRoomLogonUiTargetAdapter_TracksScenesAndShutdownRestore()
+    {
+        var inner = new FakeXamlTarget();
+        var adapter = new CleanRoomLogonUiTargetAdapter(inner, hideOnShutdown: true);
+        Assert.True(adapter.CaptureOriginalState());
+        Assert.True(adapter.PreservesCredentialControls);
+
+        // LockScreen scene
+        var s1 = adapter.EvaluateScene(new LogonUiElementSnapshot(true, true, true, false, false));
+        Assert.Equal(LogonUiSceneState.LockScreen, s1);
+
+        // Transition to PIN/Credential prompt
+        var s2 = adapter.EvaluateScene(new LogonUiElementSnapshot(true, true, false, true, false));
+        Assert.Equal(LogonUiSceneState.CredentialPrompt, s2);
+        Assert.True(adapter.ApplyFrame(16, 9, new byte[16 * 9 * 4]));
+
+        // Shutdown message restores original background
+        var s3 = adapter.EvaluateScene(new LogonUiElementSnapshot(true, false, false, false, true), isShuttingDown: true);
+        Assert.Equal(LogonUiSceneState.ShutdownMessage, s3);
+        Assert.True(inner.OriginalRestored);
+
+        // Missing elements
+        var s4 = adapter.EvaluateScene(new LogonUiElementSnapshot(false, false, false, false, false));
+        Assert.Equal(LogonUiSceneState.MissingElements, s4);
+    }
+
+    [Fact]
+    public async Task StandaloneXamlPipeline_DeliversRealH264FramesToWriteableBitmapAndRestores()
+    {
+        var sample = Environment.GetEnvironmentVariable("MOTIONLOCK_TEST_VIDEO");
+        if (string.IsNullOrWhiteSpace(sample) || !File.Exists(sample)) return;
+
+        var h264Path = Path.Combine(_tempDir, "harness_720p_h264.mp4");
+        bool transcoded = await ExperimentalLockScreenGateService.PrepareCompatibleH264CacheAsync(
+            sample, h264Path, LockScreenRenderProfile.Profile720p);
+        Assert.True(transcoded);
+
+        Exception? threadEx = null;
+        var done = new ManualResetEventSlim(false);
+        var sta = new Thread(() =>
+        {
+            try
+            {
+                var origBmp = new System.Windows.Media.Imaging.WriteableBitmap(
+                    8, 8, 96, 96, System.Windows.Media.PixelFormats.Bgra32, null);
+                var img = new System.Windows.Controls.Image { Source = origBmp };
+                var target = new WpfWriteableBitmapXamlTarget(img);
+                var source = new NativeMediaFoundationFrameSource();
+                var settings = new AppSettings { ExperimentalLockVideoPath = h264Path };
+                var cfg = new LockScreenRendererConfig(h264Path, LockScreenRenderProfile.Profile720p, true, true, true, 15);
+
+                using (var ctrl = new ExperimentalLockScreenSessionController(settings, source, target))
+                {
+                    Assert.True(ctrl.StartSession(cfg));
+                    for (int i = 0; i < 5; i++)
+                        Assert.True(ctrl.StepDecoderAndPresent(loop: true));
+
+                    Assert.Equal(5, target.FramesApplied);
+                    Assert.IsType<System.Windows.Media.Imaging.WriteableBitmap>(img.Source);
+                    Assert.NotSame(origBmp, img.Source);
+                }
+
+                // Disposal restores original static background
+                Assert.Same(origBmp, img.Source);
+            }
+            catch (Exception ex) { threadEx = ex; }
+            finally { done.Set(); }
+        });
+        sta.SetApartmentState(ApartmentState.STA);
+        sta.Start();
+
+        Assert.True(done.Wait(TimeSpan.FromSeconds(20)));
+        Assert.Null(threadEx);
+    }
+
+    [Fact]
+    public async Task LockScreenCapability_MultiMonitorBounds_And_BenchmarkMetrics_Work()
+    {
+        var cap = WindowsLockScreenService.GetCapabilityReport();
+        Assert.False(string.IsNullOrWhiteSpace(cap.Summary));
+
+        var restoreMissing = await WindowsLockScreenService.RestorePreviousLockScreenAsync(openSettingsIfManual: false);
+        Assert.True(restoreMissing.Status is LockScreenApplyStatus.Failed or LockScreenApplyStatus.AppliedProgrammatically or LockScreenApplyStatus.ExportedForManualSelection);
+
+        var primary = WorkerWDesktopHostService.GetDesktopBounds(allMonitors: false);
+        var virtualAll = WorkerWDesktopHostService.GetDesktopBounds(allMonitors: true);
+        Assert.True(primary.Width >= 640 && primary.Height >= 480);
+        Assert.True(virtualAll.Width >= primary.Width && virtualAll.Height >= primary.Height);
+
+        var videoPath = Path.Combine(_tempDir, "metric_test.mp4");
+        File.WriteAllBytes(videoPath, new byte[256]);
+        var settings = new AppSettings { ExperimentalLockVideoPath = videoPath };
+        var source = new FakeFrameSource { RemainingBeforeEos = 10 };
+        var target = new FakeXamlTarget();
+        using var ctrl = new ExperimentalLockScreenSessionController(settings, source, target);
+        var cfg = new LockScreenRendererConfig(videoPath, LockScreenRenderProfile.Profile720p, false, true, true, 15);
+        Assert.True(ctrl.StartSession(cfg));
+        for (int i = 0; i < 4; i++)
+        {
+            Assert.True(ctrl.StepDecoderAndPresent(loop: true));
+            Thread.Sleep(15);
+        }
+        var metrics = ctrl.GetMetricsSnapshot();
+        Assert.Equal(4, metrics.DecodedFrames);
+        Assert.Equal(4, metrics.PresentedFrames);
+        Assert.True(metrics.P95FrameIntervalMs >= 0);
+        Assert.True(metrics.AvgFrameIntervalMs >= 0);
+    }
+
+    [Fact]
+    public void DisplayCapabilityDiagnostics_And_BenchmarkReportExport_Work()
+    {
+        var diag = DisplayCapabilityDiagnostics.Inspect();
+        Assert.False(diag.IsSessionZero);
+        Assert.True(diag.IsUserInteractive);
+        Assert.Equal("WinSta0", diag.WindowStationName);
+        Assert.False(string.IsNullOrWhiteSpace(diag.DesktopName));
+        Assert.True(diag.HasRealDisplayAdapter);
+        Assert.False(string.IsNullOrWhiteSpace(diag.Summary));
+
+        var report = new BenchmarkRunReport(
+            TimestampUtc: DateTimeOffset.UtcNow,
+            Profile: LockScreenRenderProfile.Profile4K.ToString(),
+            SoftwareRendering: false,
+            IsPhysicalInteractiveSession: diag.IsPhysicalInteractiveSession,
+            VerificationStatus: diag.IsPhysicalInteractiveSession ? "Physical_Measured" : "NonPhysicalSession_Inconclusive",
+            DesktopSession: $"{diag.WindowStationName}\\{diag.DesktopName}",
+            DisplayAdapter: diag.DisplayAdapterName,
+            WarmupSeconds: 5,
+            MeasureSeconds: 60,
+            DecodedFrames: 1800,
+            DecoderThroughputFps: 30.0,
+            PresentedFrames: 1800,
+            PresentedFps: 30.0,
+            DroppedFrames: 0,
+            AvgFrameIntervalMs: 33.3,
+            P95FrameIntervalMs: 34.1,
+            MaxFrameIntervalMs: 38.0,
+            AvgDecodeMs: 4.2,
+            ProcessCpuSeconds: 12.5,
+            WorkingSetMb: 145.0);
+
+        string jsonPath = Path.Combine(_tempDir, "bench_report.json");
+        string csvPath = Path.Combine(_tempDir, "bench_report.csv");
+
+        BenchmarkReportService.ExportJson(report, jsonPath);
+        BenchmarkReportService.ExportCsv(report, csvPath);
+
+        Assert.True(File.Exists(jsonPath));
+        Assert.True(File.Exists(csvPath));
+
+        string json = File.ReadAllText(jsonPath);
+        string csv = File.ReadAllText(csvPath);
+        Assert.Contains("Profile4K", json);
+        Assert.Contains("PresentedFps", csv);
+        Assert.Contains("Profile4K", csv);
+    }
+
+    [Fact]
+    public async Task MediaLibrary_DetailedImport_Refresh_And_RotationUnavailableStop_Work()
+    {
+        var photoPath = Path.Combine(_tempDir, "lib_sample.png");
+        CreateSamplePng(photoPath, 320, 180);
+        var badPath = Path.Combine(_tempDir, "unsupported.txt");
+        File.WriteAllText(badPath, "not media");
+
+        var library = new List<MediaLibraryItem>();
+        var res1 = await MediaLibraryService.ImportFilesDetailedAsync(library, new[] { photoPath, badPath, photoPath });
+        Assert.Single(res1.Added);
+        Assert.Equal(1, res1.SkippedDuplicates);
+        Assert.Equal(1, res1.SkippedUnsupportedOrMissing);
+
+        // Delete thumbnail and verify RefreshLibraryAsync regenerates it
+        var thumb = res1.Added[0].ThumbnailPath;
+        Assert.False(string.IsNullOrWhiteSpace(thumb));
+        File.Delete(thumb!);
+        var refresh1 = await MediaLibraryService.RefreshLibraryAsync(library);
+        Assert.Equal(1, refresh1.AvailableCount);
+        Assert.Equal(0, refresh1.MissingCount);
+        Assert.Equal(1, refresh1.ThumbnailsRegenerated);
+        Assert.True(File.Exists(thumb!));
+
+        // Delete source file -> Refresh detects missing, Rotation stops cleanly
+        File.Delete(photoPath);
+        var refresh2 = await MediaLibraryService.RefreshLibraryAsync(library, removeMissing: false);
+        Assert.Equal(1, refresh2.MissingCount);
+
+        using var rot = new WallpaperRotationService();
+        // Start with a valid item, then delete it before AdvanceNowAsync
+        var tempPhoto2 = Path.Combine(_tempDir, "rot_temp.png");
+        CreateSamplePng(tempPhoto2, 200, 100);
+        var res2 = await MediaLibraryService.ImportFilesDetailedAsync(library, new[] { tempPhoto2 });
+        rot.Start(res2.Added, "Sequential", TimeSpan.FromMinutes(5), _ => Task.CompletedTask, triggerImmediately: false);
+        Assert.Equal(RotationState.Running, rot.State);
+        rot.UpdateOrder("Shuffle");
+
+        File.Delete(tempPhoto2);
+        await rot.AdvanceNowAsync();
+        Assert.Equal(RotationState.Stopped, rot.State);
+
+        var refresh3 = await MediaLibraryService.RefreshLibraryAsync(library, removeMissing: true);
+        Assert.Equal(0, refresh3.TotalCount);
+    }
+
+    [Fact]
+    public async Task PlaylistService_MonitorManager_And_RotationSkipPrevNext_Work()
+    {
+        var playlistsPath = Path.Combine(_tempDir, "playlists.json");
+        var playlists = PlaylistService.LoadFrom(playlistsPath);
+        Assert.Single(playlists);
+
+        var pl = PlaylistService.CreatePlaylist(playlists, "Favorites");
+        Assert.True(PlaylistService.RenamePlaylist(pl, "Chill Loop"));
+
+        var p1 = Path.Combine(_tempDir, "pl1.png");
+        var p2 = Path.Combine(_tempDir, "pl2.png");
+        CreateSamplePng(p1, 160, 90);
+        CreateSamplePng(p2, 160, 90);
+        var library = await MediaLibraryService.ImportFilesAsync(new List<MediaLibraryItem>(), new[] { p1, p2 });
+
+        PlaylistService.AddItem(pl, library[0].Id);
+        PlaylistService.AddItem(pl, library[1].Id);
+        Assert.Equal(2, pl.ItemIds.Count);
+        Assert.True(PlaylistService.ReorderItem(pl, 0, 1));
+        Assert.Equal(library[1].Id, pl.ItemIds[0]);
+
+        PlaylistService.SaveTo(playlists, playlistsPath);
+        var reloaded = PlaylistService.LoadFrom(playlistsPath);
+        Assert.Equal(2, reloaded.Count);
+        Assert.Equal("Chill Loop", reloaded[1].Name);
+
+        var resolved = PlaylistService.ResolveAvailableItems(reloaded[1], library);
+        Assert.Equal(2, resolved.Count);
+
+        using var rot = new WallpaperRotationService();
+        var visited = new List<string>();
+        rot.Start(resolved, "Sequential", TimeSpan.FromMinutes(10), item =>
+        {
+            visited.Add(item.Id);
+            return Task.CompletedTask;
+        }, triggerImmediately: false);
+
+        await rot.AdvanceNowAsync();
+        await rot.AdvanceNowAsync();
+        await rot.AdvancePreviousAsync();
+        Assert.Equal(3, visited.Count);
+        Assert.Equal(visited[0], visited[2]);
+
+        var monitors = MonitorManagerService.GetMonitors();
+        Assert.NotEmpty(monitors);
+        Assert.True(monitors[0].Width >= 640 && monitors[0].Height >= 480);
+        Assert.Contains("Display 1", monitors[0].DisplayLabel);
+
+        var defaults = new AppSettings();
+        Assert.True(defaults.Muted);
+        Assert.Equal(0, defaults.DesktopVolume);
+        Assert.False(defaults.HasCompletedOnboarding);
+        Assert.False(defaults.AutoResumeRotationOnStartup);
+    }
+
+    [Fact]
+    public void PlaylistJsonRecovery_NegativeMonitorCoords_And_EdgeCases_Work()
+    {
+        // Corrupt & incomplete JSON recovery
+        var corruptPath = Path.Combine(_tempDir, "corrupt_playlists.json");
+        File.WriteAllText(corruptPath, "{ invalid json !!!");
+        var recovered = PlaylistService.LoadFrom(corruptPath, new AppSettings
+        {
+            RotationOrder = "Shuffle",
+            RotationIntervalMinutes = 25,
+            RotationPlaylistIds = new List<string> { "id1", "id1", "id2" }
+        });
+        Assert.Single(recovered);
+        Assert.Equal("Shuffle", recovered[0].Order);
+        Assert.Equal(25, recovered[0].IntervalMinutes);
+        Assert.Equal(2, recovered[0].ItemIds.Count);
+
+        // Reorder edge cases
+        Assert.False(PlaylistService.ReorderItem(recovered[0], -1, 0));
+        Assert.False(PlaylistService.ReorderItem(recovered[0], 0, 99));
+        Assert.False(PlaylistService.ReorderItem(recovered[0], 0, 0));
+
+        // Negative monitor coordinates & primary-first ordering
+        var monitors = MonitorManagerService.NormalizeAndOrder(new[]
+        {
+            ("DISPLAY_LEFT", -1920, 0, 1920, 1080, false),
+            ("DISPLAY_MAIN", 0, 0, 2880, 1800, true),
+            ("DISPLAY_RIGHT", 2880, -200, 2560, 1440, false)
+        });
+        Assert.Equal(3, monitors.Count);
+        Assert.True(monitors[0].IsPrimary);
+        Assert.Equal("DISPLAY_MAIN", monitors[0].DeviceName);
+        Assert.Equal(-1920, monitors[1].X);
+        Assert.Equal(-200, monitors[2].Y);
+    }
+
+    private static void CreateSamplePng(string path, int width, int height)
+    {
+        var bmp = System.Windows.Media.Imaging.BitmapSource.Create(
+            width, height, 96, 96,
+            System.Windows.Media.PixelFormats.Bgra32,
+            null,
+            new byte[width * height * 4],
+            width * 4);
+        var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bmp));
+        using var fs = File.Create(path);
+        encoder.Save(fs);
+    }
+}

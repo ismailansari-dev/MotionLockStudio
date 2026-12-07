@@ -1,0 +1,51 @@
+<Window x:Class="MotionLockStudio.Views.RendererHarnessWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="MotionLock Studio — Standalone XAML Video Renderer Harness"
+        Height="640"
+        Width="1040"
+        WindowStartupLocation="CenterScreen"
+        Background="#0B0D11"
+        Foreground="#F3F4F6">
+    <Grid>
+        <!-- Real XAML Image Surface fed by MotionLockDecoder.dll -> LockScreenFrameRingBuffer -> WriteableBitmap -->
+        <Image x:Name="RenderSurface"
+               Stretch="UniformToFill"
+               HorizontalAlignment="Stretch"
+               VerticalAlignment="Stretch"/>
+
+        <!-- Simulated Readability Dim Layer + Native Clock/Date Overlay -->
+        <Rectangle x:Name="DimOverlay" Fill="#26000000" IsHitTestVisible="False"/>
+
+        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,48,0,0" IsHitTestVisible="False">
+            <TextBlock x:Name="ClockText" Text="20:45" FontSize="72" FontWeight="SemiBold" Foreground="#FFFFFF" HorizontalAlignment="Center"/>
+            <TextBlock x:Name="DateText" Text="Standalone XAML Harness (Not LogonUI.exe)" FontSize="16" Foreground="#E5E7EB" HorizontalAlignment="Center"/>
+        </StackPanel>
+
+        <!-- Bottom Control & Telemetry Bar -->
+        <Border VerticalAlignment="Bottom" Background="#CC16191F" BorderBrush="#2A303C" BorderThickness="0,1,0,0" Padding="18,12">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+
+                <WrapPanel VerticalAlignment="Center">
+                    <ComboBox x:Name="ProfileCombo" Width="110" Foreground="#111111" Margin="0,0,8,0">
+                        <ComboBoxItem Content="720p" Tag="720p" IsSelected="True"/>
+                        <ComboBoxItem Content="1080p" Tag="1080p"/>
+                    </ComboBox>
+                    <ComboBox x:Name="ScaleCombo" Width="130" Foreground="#111111" Margin="0,0,12,0" SelectionChanged="ScaleCombo_SelectionChanged">
+                        <ComboBoxItem Content="Smart Fill" Tag="SmartFill" IsSelected="True"/>
+                        <ComboBoxItem Content="Fit" Tag="Uniform"/>
+                        <ComboBoxItem Content="Stretch" Tag="Fill"/>
+                    </ComboBox>
+                    <Button x:Name="StartBtn" Content="Start H.264 Renderer" Click="Start_Click" Padding="14,7" Margin="0,0,8,0"/>
+                    <Button x:Name="StopBtn" Content="Stop &amp; Restore" Click="Stop_Click" Padding="14,7" IsEnabled="False"/>
+                </WrapPanel>
+
+                <TextBlock Grid.Column="1" x:Name="TelemetryText" Text="Idle" VerticalAlignment="Center" FontFamily="Consolas" FontSize="12" Foreground="#9CA3AF" Margin="16,0,0,0"/>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>
