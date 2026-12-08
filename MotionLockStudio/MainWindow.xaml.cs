@@ -27,12 +27,19 @@ public partial class MainWindow : Window
     private WallpaperPlaylist _activePlaylist;
     private IReadOnlyList<MonitorDisplayInfo> _monitors = Array.Empty<MonitorDisplayInfo>();
     private readonly WallpaperRotationService _rotationService = new();
+    private readonly MotionLockAdaptiveEngine _adaptiveEngine = new();
+    private readonly PreLockFrameCacheService _preLockCache = new();
+    private readonly ChimeraLockSyncService _chimeraSync;
+    private readonly WallpaperLifecycleCoordinator _lifecycle = new();
+    private readonly System.Windows.Threading.DispatcherTimer _preLockRefreshTimer;
+    private uint _taskbarCreatedMsg;
 
     private PlaybackWindow? _desktopVideoWindow;
     private readonly Dictionary<string, PlaybackWindow> _perMonitorWindows = new(StringComparer.OrdinalIgnoreCase);
     private PlaybackWindow? _testSaverWindow;
     private CancellationTokenSource? _benchCts;
     private BenchmarkRunReport? _lastBenchReport;
+    private ProductionDiagnosticsReport? _lastDiagReport;
     private Point _dragStartPoint;
     private PlaylistSelectionItem? _draggedPlaylistItem;
 
@@ -42,6 +49,7 @@ public partial class MainWindow : Window
     private string? _selectedSaverPath;
     private MediaFilter _libraryFilter = MediaFilter.All;
     private bool _isInitializing = true;
+    private bool _isExiting;
 
     public bool IsDesktopPlaybackActive => _desktopVideoWindow is not null;
     public bool IsTestScreensaverActive => _testSaverWindow is not null;
@@ -67,6 +75,23 @@ public partial class MainWindow : Window
         _rotationService.StatusChanged += OnRotationStatusChanged;
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
 
+        _chimeraSync = new ChimeraLockSyncService(
+            pausePlayback: () => Dispatcher.BeginInvoke(PauseAllDesktopPlayback),
+            resumePlayback: posMs => Dispatcher.BeginInvoke(() => ResumeAllDesktopPlayback(posMs)),
+            getPlaybackState: GetActiveDesktopPlaybackState,
+            preLockCache: _preLockCache,
+            isSyncEnabled: () => _settings.SyncLockScreenOnSessionLock);
+
+        _preLockRefreshTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
+        _preLockRefreshTimer.Tick += (_, _) =>
+        {
+            if (!_settings.SyncLockScreenOnSessionLock || _chimeraSync.GetSnapshot().IsLocked) return;
+            var (path, posMs) = GetActiveDesktopPlaybackState();
+            if (!string.IsNullOrWhiteSpace(path) && IsDesktopPlaybackActive)
+                _ = _preLockCache.RefreshAsync(path, posMs);
+        };
+        _preLockRefreshTimer.Start();
+
         ApplySettingsToUi();
         SelectTab(initialTab);
         RefreshAllViews();
@@ -85,6 +110,7 @@ public partial class MainWindow : Window
             "Desktop" => NavDesktop,
             "Screensaver" => NavScreensaver,
             "Library" => NavLibrary,
+            "Diagnostics" => NavDiagnostics,
             "Benchmark" => NavBenchmark,
             "Settings" => NavSettings,
             _ => NavHome
@@ -101,6 +127,7 @@ public partial class MainWindow : Window
         ViewDesktop.Visibility = tag == "Desktop" ? Visibility.Visible : Visibility.Collapsed;
         ViewScreensaver.Visibility = tag == "Screensaver" ? Visibility.Visible : Visibility.Collapsed;
         ViewLibrary.Visibility = tag == "Library" ? Visibility.Visible : Visibility.Collapsed;
+        ViewDiagnostics.Visibility = tag == "Diagnostics" ? Visibility.Visible : Visibility.Collapsed;
         ViewBenchmark.Visibility = tag == "Benchmark" ? Visibility.Visible : Visibility.Collapsed;
         ViewSettings.Visibility = tag == "Settings" ? Visibility.Visible : Visibility.Collapsed;
 
@@ -122,6 +149,8 @@ public partial class MainWindow : Window
         SelectComboByTag(StretchCombo, _settings.VideoStretchMode);
         StartWithWindowsCheck.IsChecked = StartupService.IsEnabled();
         HardwareAccelCheck.IsChecked = _settings.HardwareAcceleration;
+        SelectComboByTag(AdaptiveProfileCombo, _settings.AdaptiveManualOverride ? "Manual" : _settings.AdaptiveProfile);
+        RefreshAdaptiveEngineUi();
         AllowFallbackCheck.IsChecked = _settings.AllowDesktopFallback;
         SettingsStorageText.Text = MediaLibraryService.LibraryFolder;
         OnboardingCard.Visibility = _settings.HasCompletedOnboarding ? Visibility.Collapsed : Visibility.Visible;
@@ -925,15 +954,20 @@ public partial class MainWindow : Window
     {
         try
         {
-            StopDesktopVideoWindow();
+            CloseTrackedWindowsSynchronously();
+            StaticWallpaperService.BackupCurrentWallpaperIfNeeded();
+            var startCt = _lifecycle.BeginStartOperation();
+            _preLockCache.NotifyMediaChanged(videoPath);
             _settings.Loop = true;
+            if (startCt.IsCancellationRequested) return;
 
-            _desktopVideoWindow = new PlaybackWindow(videoPath, PlaybackMode.DesktopWallpaper, _settings);
-            _desktopVideoWindow.PlaybackStateChanged += (state, msg) =>
+            var win = new PlaybackWindow(videoPath, PlaybackMode.DesktopWallpaper, _settings);
+            _desktopVideoWindow = win;
+            win.PlaybackStateChanged += (state, msg) =>
             {
                 Dispatcher.BeginInvoke(() => DesktopPlaybackStatusText.Text = $"Status: {state} — {msg}");
             };
-            _desktopVideoWindow.MetadataLoaded += (w, h, dur) =>
+            win.MetadataLoaded += (w, h, dur) =>
             {
                 Dispatcher.BeginInvoke(() =>
                 {
@@ -941,35 +975,41 @@ public partial class MainWindow : Window
                         DesktopMediaInfoText.Text = $"{Path.GetFileName(videoPath)} • {w}×{h} • {dur:mm\\:ss}";
                 });
             };
-            _desktopVideoWindow.Closed += (_, _) =>
+            win.Closed += (_, _) =>
             {
                 Dispatcher.BeginInvoke(() =>
                 {
-                    _desktopVideoWindow = null;
-                    UpdateDesktopPlaybackButtons();
-                    RefreshHomePreviews();
+                    if (ReferenceEquals(_desktopVideoWindow, win))
+                    {
+                        _desktopVideoWindow = null;
+                        UpdateDesktopPlaybackButtons();
+                        RefreshHomePreviews();
+                    }
                 });
             };
 
-            _desktopVideoWindow.Show();
-            var attach = _desktopVideoWindow.AttachToDesktop();
+            win.Show();
+            var attach = win.AttachToDesktop();
             if (!attach.Success)
             {
-                _desktopVideoWindow.Close();
-                _desktopVideoWindow = null;
+                win.Close();
+                if (ReferenceEquals(_desktopVideoWindow, win)) _desktopVideoWindow = null;
                 DesktopPlaybackStatusText.Text = $"Status: Failed — {attach.Message}";
                 SetStatus(attach.Message, isError: true);
                 MessageBox.Show(attach.Message, "MotionLock Studio", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
 
+            _lifecycle.MarkActive();
             // Keep MainWindow in foreground and accessible after starting wallpaper.
             Activate();
 
             DesktopPauseBtn.IsEnabled = true;
             DesktopStopBtn.IsEnabled = true;
             DesktopPauseBtn.Content = "Pause";
-            DesktopPlaybackStatusText.Text = $"Status: Playing ({attach.Mode})";
+            DesktopPlaybackStatusText.Text = win.CurrentState == VideoPlaybackState.Playing
+                ? $"Status: Playing ({attach.Mode})"
+                : $"Status: Starting ({attach.Mode})...";
             SetStatus($"Live desktop wallpaper running: {Path.GetFileName(videoPath)}");
         }
         catch (Exception ex)
@@ -978,6 +1018,20 @@ public partial class MainWindow : Window
             DesktopPlaybackStatusText.Text = $"Status: Error — {ex.Message}";
             SetStatus($"Desktop wallpaper error: {ex.Message}", isError: true);
         }
+    }
+
+    private void CloseTrackedWindowsSynchronously()
+    {
+        if (_desktopVideoWindow is not null)
+        {
+            try { _desktopVideoWindow.Close(); } catch { }
+            _desktopVideoWindow = null;
+        }
+        foreach (var w in _perMonitorWindows.Values.ToList())
+        {
+            try { w.Close(); } catch { }
+        }
+        _perMonitorWindows.Clear();
     }
 
     private void StartPerMonitorVideoWindow(MonitorDisplayInfo monitor, string mediaPath, string stretchMode)
@@ -995,6 +1049,7 @@ public partial class MainWindow : Window
                 _perMonitorWindows.Remove(monitor.DeviceName);
             }
 
+            StaticWallpaperService.BackupCurrentWallpaperIfNeeded();
             var perSettings = CloneSettingsWithStretch(_settings, stretchMode);
             var win = new PlaybackWindow(mediaPath, PlaybackMode.DesktopWallpaper, perSettings);
             win.PlaybackStateChanged += (state, msg) =>
@@ -1005,8 +1060,11 @@ public partial class MainWindow : Window
             {
                 Dispatcher.BeginInvoke(() =>
                 {
-                    _perMonitorWindows.Remove(monitor.DeviceName);
-                    UpdateDesktopPlaybackButtons();
+                    if (_perMonitorWindows.TryGetValue(monitor.DeviceName, out var cur) && ReferenceEquals(cur, win))
+                    {
+                        _perMonitorWindows.Remove(monitor.DeviceName);
+                        UpdateDesktopPlaybackButtons();
+                    }
                 });
             };
 
@@ -1016,10 +1074,13 @@ public partial class MainWindow : Window
             if (!attach.Success)
             {
                 win.Close();
-                _perMonitorWindows.Remove(monitor.DeviceName);
+                if (_perMonitorWindows.TryGetValue(monitor.DeviceName, out var cur) && ReferenceEquals(cur, win))
+                    _perMonitorWindows.Remove(monitor.DeviceName);
                 SetStatus(attach.Message, isError: true);
                 return;
             }
+
+            _lifecycle.MarkActive();
 
             Activate();
             UpdateDesktopPlaybackButtons();
@@ -1046,15 +1107,31 @@ public partial class MainWindow : Window
 
     public void StopDesktopVideoWindow()
     {
-        if (_desktopVideoWindow is not null)
-        {
-            _desktopVideoWindow.Close();
-            _desktopVideoWindow = null;
-        }
-        foreach (var w in _perMonitorWindows.Values.ToList())
-            w.Close();
-        _perMonitorWindows.Clear();
+        _ = StopWallpaperAsync(restorePreviousWallpaper: false);
+    }
+
+    public async Task<WallpaperStopResult> StopWallpaperAsync(bool restorePreviousWallpaper = false, bool forceShutdownVlc = false)
+    {
+        var res = await _lifecycle.StopWallpaperAsync(
+            collectWindows: () =>
+            {
+                var list = new List<PlaybackWindow>();
+                if (_desktopVideoWindow is not null) list.Add(_desktopVideoWindow);
+                list.AddRange(_perMonitorWindows.Values);
+                return list;
+            },
+            clearTrackedWindows: () =>
+            {
+                _desktopVideoWindow = null;
+                _perMonitorWindows.Clear();
+            },
+            rotationService: _rotationService,
+            preLockCache: _preLockCache,
+            restorePreviousWallpaper: restorePreviousWallpaper,
+            forceShutdownVlc: forceShutdownVlc);
+
         UpdateDesktopPlaybackButtons();
+        return res;
     }
 
     private void PauseResumeDesktop_Click(object sender, RoutedEventArgs e)
@@ -1064,34 +1141,60 @@ public partial class MainWindow : Window
         targets.AddRange(_perMonitorWindows.Values);
         if (targets.Count == 0) return;
 
-        bool anyPlaying = targets.Any(t => t.CurrentState == VideoPlaybackState.Playing);
+        bool allPaused = targets.All(t => t.CurrentState == VideoPlaybackState.Paused);
+        bool shouldPause = !allPaused;
         foreach (var t in targets)
         {
-            if (anyPlaying) t.PausePlayback();
+            if (shouldPause) t.PausePlayback();
             else t.ResumePlayback();
         }
-        DesktopPauseBtn.Content = anyPlaying ? "Resume" : "Pause";
-        SetStatus(anyPlaying ? "Desktop wallpaper paused." : "Desktop wallpaper resumed.");
+        DesktopPauseBtn.Content = shouldPause ? "Resume" : "Pause";
+        SetStatus(shouldPause ? "Desktop wallpaper paused (playback window stays attached)." : "Desktop wallpaper resumed.");
     }
 
-    private void StopDesktopWallpaper_Click(object sender, RoutedEventArgs e)
+    private async void StopDesktopWallpaper_Click(object sender, RoutedEventArgs e)
     {
-        StopDesktopVideoWindow();
-        SetStatus("Desktop wallpaper stopped.");
-        RefreshHomePreviews();
-    }
-
-    private void RestoreDesktop_Click(object sender, RoutedEventArgs e)
-    {
-        _rotationService.Stop();
         _settings.RotationEnabled = false;
         RotationEnabledCheck.IsChecked = false;
         SettingsStore.Save(_settings);
 
-        StopDesktopVideoWindow();
-        new WorkerWDesktopHostService().DetachAndRestore(IntPtr.Zero, IntPtr.Zero, DesktopHostMode.None);
-        SetStatus("Normal Windows desktop restored.");
+        var res = await StopWallpaperAsync(restorePreviousWallpaper: false);
+        SetStatus(res.Message, isError: !res.Success);
         RefreshHomePreviews();
+    }
+
+    private async void RestoreDesktop_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.RotationEnabled = false;
+        RotationEnabledCheck.IsChecked = false;
+        SettingsStore.Save(_settings);
+
+        var res = await StopWallpaperAsync(restorePreviousWallpaper: true);
+        SetStatus(res.Message, isError: !res.Success);
+        RefreshHomePreviews();
+    }
+
+    private async void EmergencyStop_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.RotationEnabled = false;
+        RotationEnabledCheck.IsChecked = false;
+        SettingsStore.Save(_settings);
+
+        var res = await StopWallpaperAsync(restorePreviousWallpaper: true, forceShutdownVlc: true);
+        SetStatus(res.Success
+            ? $"Emergency Stop complete: {res.Message}"
+            : $"Emergency Recovery warning: {res.Message}", isError: !res.Success);
+        RefreshHomePreviews();
+    }
+
+    private async void ExitApplication_Click(object sender, RoutedEventArgs e)
+    {
+        _isExiting = true;
+        await Task.WhenAny(
+            StopWallpaperAsync(restorePreviousWallpaper: false, forceShutdownVlc: false),
+            Task.Delay(2500));
+        await Task.WhenAny(Task.Run(VlcEngineService.Shutdown), Task.Delay(1200));
+        Application.Current.Shutdown(0);
     }
 
     // Playlist & Rotation handlers
@@ -1417,36 +1520,57 @@ public partial class MainWindow : Window
 
     private void RefreshScreensaverPreview()
     {
-        if (!string.IsNullOrWhiteSpace(_selectedSaverPath) && File.Exists(_selectedSaverPath))
+        var validation = WindowsScreensaverService.ValidateMediaForScreensaver(_selectedSaverPath);
+        if (validation.IsValid && !string.IsNullOrWhiteSpace(validation.NormalizedPath))
         {
-            SaverSelectedLabel.Text = Path.GetFileName(_selectedSaverPath);
-            ShowStaticThumbnail(_selectedSaverPath, SaverPreviewImage, SaverPreviewEmpty);
+            SaverSelectedLabel.Text = Path.GetFileName(validation.NormalizedPath);
+            ShowStaticThumbnail(validation.NormalizedPath, SaverPreviewImage, SaverPreviewEmpty);
         }
         else
         {
             SaverPreviewImage.Source = null;
             SaverPreviewImage.Visibility = Visibility.Collapsed;
+            SaverPreviewEmpty.Text = string.IsNullOrWhiteSpace(_selectedSaverPath)
+                ? "No screensaver media selected. Choose a photo or video from the library."
+                : validation.Message;
             SaverPreviewEmpty.Visibility = Visibility.Visible;
-            SaverSelectedLabel.Text = "Screensaver Preview";
+            SaverSelectedLabel.Text = "Screensaver Preview (No Media Configured)";
         }
+
+        var scrPath = WindowsScreensaverService.ResolveInstalledOrSiblingScrPath();
+        var regStatus = WindowsScreensaverService.GetRegistrationStatus(scrPath);
+        SaverRegistrationStatusText.Text = regStatus.IsRegistered
+            ? $"Windows Screen Saver: Registered ({Path.GetFileName(regStatus.RegisteredPath)}) | Active={regStatus.IsActive} | Idle={regStatus.TimeoutSeconds}s"
+            : "Windows Screen Saver: Not registered yet. Click 'Set as Screensaver' to register MotionLockStudio.scr for this user.";
     }
 
     private void SetScreensaver_Click(object sender, RoutedEventArgs e)
     {
-        if (string.IsNullOrWhiteSpace(_selectedSaverPath) || !File.Exists(_selectedSaverPath))
+        var validation = WindowsScreensaverService.ValidateMediaForScreensaver(_selectedSaverPath);
+        if (!validation.IsValid || string.IsNullOrWhiteSpace(validation.NormalizedPath))
         {
-            MessageBox.Show("Select a photo or video from the list first.", "MotionLock Studio",
+            MessageBox.Show(validation.Message, "MotionLock Studio",
                 MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
-        _settings.ScreensaverMediaPath = _selectedSaverPath;
-        if (MediaLibraryService.IsVideoFile(_selectedSaverPath))
-            _settings.VideoPath = _selectedSaverPath;
+        _settings.ScreensaverMediaPath = validation.NormalizedPath;
+        if (!validation.IsPhoto)
+            _settings.VideoPath = validation.NormalizedPath;
         SettingsStore.Save(_settings);
 
+        var scrPath = WindowsScreensaverService.ResolveInstalledOrSiblingScrPath();
+        if (string.IsNullOrWhiteSpace(scrPath) || !WindowsScreensaverService.RegisterAsWindowsScreensaver(scrPath, out var regMsg))
+        {
+            SetStatus($"Saved media '{Path.GetFileName(validation.NormalizedPath)}', but Windows .scr registration needs packaged MotionLockStudio.scr.");
+        }
+        else
+        {
+            SetStatus($"Screensaver set to '{Path.GetFileName(validation.NormalizedPath)}' and registered in Windows. Opening Screen Saver Settings...");
+        }
+
+        RefreshScreensaverPreview();
         RefreshHomePreviews();
-        SetStatus($"Screensaver set to '{Path.GetFileName(_selectedSaverPath)}'. Opening Windows Screen Saver Settings...");
         SystemSettingsLauncher.OpenScreenSaverSettings(out _);
     }
 
@@ -1641,7 +1765,106 @@ public partial class MainWindow : Window
         if (_isInitializing) return;
         _settings.HardwareAcceleration = HardwareAccelCheck.IsChecked == true;
         SettingsStore.Save(_settings);
+        RefreshAdaptiveEngineUi();
         SetStatus($"Hardware video decoding {(_settings.HardwareAcceleration ? "enabled" : "disabled")}.");
+    }
+
+    private void AdaptiveProfileCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isInitializing) return;
+        if (AdaptiveProfileCombo.SelectedItem is ComboBoxItem item && item.Tag is string tag)
+        {
+            _settings.AdaptiveManualOverride = tag == "Manual";
+            _settings.AdaptiveProfile = tag;
+            SettingsStore.Save(_settings);
+            RefreshAdaptiveEngineUi();
+            SetStatus($"MotionLock Adaptive Engine set to {tag}.");
+        }
+    }
+
+    private void RefreshAdaptiveEngineUi()
+    {
+        var eval = _adaptiveEngine.Evaluate(_settings, isPaused: false,
+            _lastBenchReport?.PresentedFps ?? 0,
+            _lastBenchReport?.AvgFrameIntervalMs ?? 0,
+            _lastBenchReport?.DroppedFrames ?? 0);
+        AdaptiveStatusText.Text = eval.UserNotice is not null
+            ? $"{eval.Reason} Notice: {eval.UserNotice}"
+            : $"{eval.Reason} (Target cap: {eval.TargetFpsCap} FPS)";
+    }
+
+    // ==================== PRODUCTION DIAGNOSTICS ====================
+
+    private async void RunDiagnostics_Click(object sender, RoutedEventArgs e)
+    {
+        RunDiagnosticsBtn.IsEnabled = false;
+        ExportDiagJsonBtn.IsEnabled = false;
+        ExportDiagTxtBtn.IsEnabled = false;
+        var progress = new Progress<string>(msg => DiagProgressText.Text = msg);
+
+        try
+        {
+            string wpStatus = _desktopVideoWindow is not null
+                ? $"Active ({_desktopVideoWindow.CurrentState}, {_desktopVideoWindow.ActiveHostMode})"
+                : _perMonitorWindows.Count > 0
+                    ? $"PerMonitor Active ({_perMonitorWindows.Count} window(s))"
+                    : "Idle";
+            bool isPlaying = (_desktopVideoWindow?.CurrentState == VideoPlaybackState.Playing) ||
+                             _perMonitorWindows.Values.Any(w => w.CurrentState == VideoPlaybackState.Playing);
+            bool hwActive = (_desktopVideoWindow?.IsHardwareDecodeActive == true) ||
+                            _perMonitorWindows.Values.Any(w => w.IsHardwareDecodeActive);
+            int activeWinCount = (_desktopVideoWindow is not null ? 1 : 0) + _perMonitorWindows.Count;
+            double fps = _desktopVideoWindow?.ObservedFps > 0
+                ? _desktopVideoWindow.ObservedFps
+                : (_lastBenchReport?.PresentedFps ?? 0);
+            long drops = _desktopVideoWindow?.ObservedDroppedFrames > 0
+                ? _desktopVideoWindow.ObservedDroppedFrames
+                : (_lastBenchReport?.DroppedFrames ?? 0);
+
+            var report = await Task.Run(() =>
+                ProductionDiagnosticsService.Collect(
+                    _settings,
+                    _adaptiveEngine,
+                    wpStatus,
+                    fps,
+                    drops,
+                    progress,
+                    isWallpaperPlaying: isPlaying,
+                    isHardwareDecodeActuallyActive: hwActive,
+                    activePlaybackWindowCount: activeWinCount));
+
+            _lastDiagReport = report;
+            DiagChecksList.ItemsSource = report.Checks;
+            DiagOverallText.Text = $"Overall Status: {report.OverallStatus} | {report.GpuAdapterName} | {report.HardwareDecodingMode}";
+            DiagProgressText.Text = $"Completed at {report.TimestampUtc:HH:mm:ss} UTC (0 personal paths exported).";
+            ExportDiagJsonBtn.IsEnabled = true;
+            ExportDiagTxtBtn.IsEnabled = true;
+            SetStatus($"Diagnostics completed: {report.OverallStatus}.");
+        }
+        finally
+        {
+            RunDiagnosticsBtn.IsEnabled = true;
+        }
+    }
+
+    private void ExportDiagJson_Click(object sender, RoutedEventArgs e)
+    {
+        if (_lastDiagReport is null) return;
+        var path = ProductionDiagnosticsService.ExportJson(_lastDiagReport);
+        SetStatus($"Exported diagnostics JSON to {path}");
+    }
+
+    private void ExportDiagTxt_Click(object sender, RoutedEventArgs e)
+    {
+        if (_lastDiagReport is null) return;
+        var path = ProductionDiagnosticsService.ExportTxt(_lastDiagReport);
+        SetStatus($"Exported diagnostics TXT to {path}");
+    }
+
+    private void OpenDiagFolder_Click(object sender, RoutedEventArgs e)
+    {
+        Directory.CreateDirectory(ProductionDiagnosticsService.DiagnosticsDirectory);
+        Process.Start(new ProcessStartInfo("explorer.exe", ProductionDiagnosticsService.DiagnosticsDirectory) { UseShellExecute = true });
     }
 
     private void AllowFallback_Changed(object sender, RoutedEventArgs e)
@@ -1671,16 +1894,22 @@ public partial class MainWindow : Window
 
         if (imageToShow is not null && File.Exists(imageToShow))
         {
-            imageControl.Source = LoadBitmapNoLock(imageToShow);
-            imageControl.Visibility = Visibility.Visible;
-            emptyText.Visibility = Visibility.Collapsed;
+            try
+            {
+                imageControl.Source = LoadBitmapNoLock(imageToShow);
+                imageControl.Visibility = Visibility.Visible;
+                emptyText.Visibility = Visibility.Collapsed;
+                return;
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("UI", $"Could not decode thumbnail '{Path.GetFileName(imageToShow)}': {ex.Message}");
+            }
         }
-        else
-        {
-            imageControl.Source = null;
-            imageControl.Visibility = Visibility.Collapsed;
-            emptyText.Visibility = Visibility.Visible;
-        }
+
+        imageControl.Source = null;
+        imageControl.Visibility = Visibility.Collapsed;
+        emptyText.Visibility = Visibility.Visible;
     }
 
     private static BitmapImage LoadBitmapNoLock(string filePath)
@@ -1703,16 +1932,99 @@ public partial class MainWindow : Window
             : (Brush)Application.Current.Resources["TextSecondaryBrush"];
     }
 
+    private (string? VideoPath, long PositionMs) GetActiveDesktopPlaybackState()
+    {
+        if (_desktopVideoWindow is not null)
+            return (_desktopVideoWindow.VideoPath, _desktopVideoWindow.CurrentPositionMs);
+
+        var firstPerMon = _perMonitorWindows.Values.FirstOrDefault();
+        if (firstPerMon is not null)
+            return (firstPerMon.VideoPath, firstPerMon.CurrentPositionMs);
+
+        return (_selectedDesktopPath, 0);
+    }
+
+    private void PauseAllDesktopPlayback()
+    {
+        _desktopVideoWindow?.PausePlayback();
+        foreach (var win in _perMonitorWindows.Values)
+            win.PausePlayback();
+        if (_rotationService.State == RotationState.Running)
+            _rotationService.Pause();
+    }
+
+    private void ResumeAllDesktopPlayback(long? resumePosMs)
+    {
+        if (_desktopVideoWindow is not null)
+        {
+            _desktopVideoWindow.ResumePlayback();
+            if (resumePosMs is > 0)
+                _desktopVideoWindow.SeekToMs(resumePosMs.Value);
+        }
+        foreach (var win in _perMonitorWindows.Values)
+        {
+            win.ResumePlayback();
+            if (resumePosMs is > 0)
+                win.SeekToMs(resumePosMs.Value);
+        }
+        if (_rotationService.State == RotationState.Paused)
+            _rotationService.Resume();
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        _taskbarCreatedMsg = NativeMethods.RegisterWindowMessage("TaskbarCreated");
+        if (System.Windows.Interop.HwndSource.FromHwnd(new System.Windows.Interop.WindowInteropHelper(this).Handle) is { } src)
+        {
+            src.AddHook(WndProcHook);
+        }
+    }
+
+    private IntPtr WndProcHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (_taskbarCreatedMsg != 0 && msg == (int)_taskbarCreatedMsg)
+        {
+            if (_isExiting) return IntPtr.Zero;
+            // Explorer.exe restarted and recreated Progman/WorkerW; cleanly stop or reattach stale hosts.
+            AppLogger.Warn("DesktopHost", "TaskbarCreated received (Explorer restarted); refreshing desktop wallpaper host.");
+            if (IsDesktopPlaybackActive && !string.IsNullOrWhiteSpace(_selectedDesktopPath) && File.Exists(_selectedDesktopPath))
+            {
+                Dispatcher.BeginInvoke(async () =>
+                {
+                    await StopWallpaperAsync(restorePreviousWallpaper: false);
+                    StartDesktopVideoWindow(_selectedDesktopPath);
+                });
+            }
+        }
+        return IntPtr.Zero;
+    }
+
     protected override void OnClosed(EventArgs e)
     {
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+        _preLockRefreshTimer.Stop();
+        _chimeraSync.Dispose();
+        _preLockCache.Dispose();
         try { _benchCts?.Cancel(); } catch { }
         _benchCts?.Dispose();
         _benchCts = null;
+        _rotationService.Stop();
         _rotationService.Dispose();
         _testSaverWindow?.Close();
         _testSaverWindow = null;
-        StopDesktopVideoWindow();
+
+        if (_desktopVideoWindow is not null)
+        {
+            try { _desktopVideoWindow.Close(); } catch { }
+            _desktopVideoWindow = null;
+        }
+        foreach (var w in _perMonitorWindows.Values.ToList())
+        {
+            try { w.Close(); } catch { }
+        }
+        _perMonitorWindows.Clear();
+        new WorkerWDesktopHostService().DetachAndRestore(IntPtr.Zero, IntPtr.Zero, DesktopHostMode.None);
         base.OnClosed(e);
     }
 }

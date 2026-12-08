@@ -93,25 +93,31 @@ public sealed class WorkerWDesktopHostService : IDesktopHostService
     {
         try
         {
-            if (mode == DesktopHostMode.WorkerW && windowHandle != IntPtr.Zero && NativeMethods.IsWindow(windowHandle))
+            if (windowHandle != IntPtr.Zero && NativeMethods.IsWindow(windowHandle))
             {
-                NativeMethods.SetParent(windowHandle, IntPtr.Zero);
+                // Hide before reparenting so DWM immediately drops the child surface from WorkerW.
+                NativeMethods.ShowWindow(windowHandle, NativeMethods.SW_HIDE);
+                if (mode == DesktopHostMode.WorkerW)
+                {
+                    NativeMethods.SetParent(windowHandle, IntPtr.Zero);
+                }
             }
+
+            uint rdwFlags = NativeMethods.RDW_INVALIDATE | NativeMethods.RDW_ERASE |
+                            NativeMethods.RDW_ALLCHILDREN | NativeMethods.RDW_UPDATENOW;
 
             if (hostHandle != IntPtr.Zero && NativeMethods.IsWindow(hostHandle))
             {
-                NativeMethods.InvalidateRect(hostHandle, IntPtr.Zero, true);
-                NativeMethods.UpdateWindow(hostHandle);
+                NativeMethods.RedrawWindow(hostHandle, IntPtr.Zero, IntPtr.Zero, rdwFlags);
             }
 
             var progman = NativeMethods.FindWindow("Progman", null);
             if (progman != IntPtr.Zero)
             {
-                NativeMethods.InvalidateRect(progman, IntPtr.Zero, true);
-                NativeMethods.UpdateWindow(progman);
+                NativeMethods.RedrawWindow(progman, IntPtr.Zero, IntPtr.Zero, rdwFlags);
             }
 
-            NativeMethods.InvalidateRect(IntPtr.Zero, IntPtr.Zero, false);
+            NativeMethods.InvalidateRect(IntPtr.Zero, IntPtr.Zero, true);
             AppLogger.Info("DesktopHost", $"Detached desktop host ({mode}) and refreshed desktop surface.");
         }
         catch (Exception ex)

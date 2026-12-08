@@ -12,18 +12,98 @@ namespace MotionLockStudio.Services;
 public static class StaticWallpaperService
 {
     private const uint SPI_SETDESKWALLPAPER = 0x0014;
+    private const uint SPI_GETDESKWALLPAPER = 0x0073;
     private const uint SPIF_UPDATEINIFILE = 0x0001;
     private const uint SPIF_SENDCHANGE = 0x0002;
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SystemParametersInfo(uint uiAction, uint uiParam, string pvParam, uint fWinIni);
+    private static extern bool SystemParametersInfo(uint uiAction, uint uiParam, string? pvParam, uint fWinIni);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SystemParametersInfo(uint uiAction, uint uiParam, System.Text.StringBuilder pvParam, uint fWinIni);
 
     public static string DesktopCacheFolder { get; } = Path.Combine(
         SettingsStore.SettingsFolder, "desktop");
 
     public static string PreparedDesktopPhotoPath { get; } = Path.Combine(
         DesktopCacheFolder, "MotionLock_Desktop.jpg");
+
+    public static string PreviousWallpaperBackupFile { get; } = Path.Combine(
+        DesktopCacheFolder, "previous_wallpaper_path.txt");
+
+    public static string? GetCurrentWindowsWallpaperPath()
+    {
+        try
+        {
+            var sb = new System.Text.StringBuilder(520);
+            if (SystemParametersInfo(SPI_GETDESKWALLPAPER, (uint)sb.Capacity, sb, 0))
+            {
+                var path = sb.ToString().TrimEnd('\0').Trim();
+                return string.IsNullOrWhiteSpace(path) ? null : path;
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("StaticWallpaper", $"Could not query current Windows wallpaper: {ex.Message}");
+        }
+        return null;
+    }
+
+    public static void BackupCurrentWallpaperIfNeeded()
+    {
+        try
+        {
+            var current = GetCurrentWindowsWallpaperPath();
+            if (string.IsNullOrWhiteSpace(current)) return;
+            if (string.Equals(Path.GetFullPath(current), Path.GetFullPath(PreparedDesktopPhotoPath), StringComparison.OrdinalIgnoreCase))
+                return;
+
+            Directory.CreateDirectory(DesktopCacheFolder);
+            File.WriteAllText(PreviousWallpaperBackupFile, current);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("StaticWallpaper", $"Could not back up previous wallpaper path: {ex.Message}");
+        }
+    }
+
+    public static bool RestorePreviousWallpaper(out string message)
+    {
+        try
+        {
+            string? target = null;
+            if (File.Exists(PreviousWallpaperBackupFile))
+            {
+                var saved = File.ReadAllText(PreviousWallpaperBackupFile).Trim();
+                if (!string.IsNullOrWhiteSpace(saved) && File.Exists(saved))
+                    target = saved;
+            }
+
+            target ??= GetCurrentWindowsWallpaperPath();
+            if (!string.IsNullOrWhiteSpace(target) && File.Exists(target))
+            {
+                if (SystemParametersInfo(SPI_SETDESKWALLPAPER, 0, target, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE))
+                {
+                    message = $"Restored Windows wallpaper ({Path.GetFileName(target)}).";
+                    AppLogger.Info("StaticWallpaper", message);
+                    return true;
+                }
+            }
+
+            // Even if no image file path is available, broadcast a desktop refresh.
+            SystemParametersInfo(SPI_SETDESKWALLPAPER, 0, (string?)null, SPIF_SENDCHANGE);
+            message = "Desktop wallpaper refresh broadcast sent to Windows Explorer.";
+            return true;
+        }
+        catch (Exception ex)
+        {
+            message = $"Failed to restore previous wallpaper: {ex.Message}";
+            AppLogger.Warn("StaticWallpaper", message);
+            return false;
+        }
+    }
 
     public static bool ApplyPhotoWallpaper(string sourcePhotoPath, VideoScalingMode scalingMode, out string message)
     {
@@ -35,6 +115,7 @@ public static class StaticWallpaperService
 
         try
         {
+            BackupCurrentWallpaperIfNeeded();
             int targetW = Math.Max(640, NativeMethods.GetSystemMetrics(NativeMethods.SM_CXSCREEN));
             int targetH = Math.Max(480, NativeMethods.GetSystemMetrics(NativeMethods.SM_CYSCREEN));
 

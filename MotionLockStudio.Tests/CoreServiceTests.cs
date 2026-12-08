@@ -400,22 +400,38 @@ public class CoreServiceTests : IDisposable
         Assert.True(signaled);
     }
 
+    private static readonly Lazy<System.Windows.Threading.Dispatcher> SharedWpfDispatcher = new(() =>
+    {
+        System.Windows.Threading.Dispatcher? d = null;
+        var ready = new ManualResetEventSlim(false);
+        var sta = new Thread(() =>
+        {
+            d = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+            if (System.Windows.Application.Current is null)
+            {
+                Environment.SetEnvironmentVariable("MOTIONLOCK_SKIP_APP_ONSTARTUP", "1");
+                var app = new App();
+                app.InitializeComponent();
+                app.ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;
+            }
+            ready.Set();
+            System.Windows.Threading.Dispatcher.Run();
+        });
+        sta.IsBackground = true;
+        sta.SetApartmentState(ApartmentState.STA);
+        sta.Start();
+        ready.Wait();
+        return d!;
+    });
+
     [Fact]
     public void MainWindow_NormalStartup_NoAutoPlayback_NoExtraWindows_NavigationSafe()
     {
         Exception? threadEx = null;
-        var done = new ManualResetEventSlim(false);
-
-        var staThread = new Thread(() =>
+        SharedWpfDispatcher.Value.Invoke(() =>
         {
             try
             {
-                if (System.Windows.Application.Current is null)
-                {
-                    var app = new App();
-                    app.InitializeComponent();
-                }
-
                 // Even if settings had RotationEnabled=true, normal startup must NOT start playback or rotation.
                 var main = new MainWindow("Home");
                 Assert.False(main.IsDesktopPlaybackActive);
@@ -443,15 +459,7 @@ public class CoreServiceTests : IDisposable
             {
                 threadEx = ex;
             }
-            finally
-            {
-                done.Set();
-            }
         });
-        staThread.SetApartmentState(ApartmentState.STA);
-        staThread.Start();
-
-        Assert.True(done.Wait(TimeSpan.FromSeconds(15)));
         Assert.Null(threadEx);
     }
 
@@ -1071,6 +1079,925 @@ public class CoreServiceTests : IDisposable
         Assert.Equal("DISPLAY_MAIN", monitors[0].DeviceName);
         Assert.Equal(-1920, monitors[1].X);
         Assert.Equal(-200, monitors[2].Y);
+    }
+
+    [Fact]
+    public void AdaptiveEngine_And_ProductionDiagnostics_PrivacyAndRecovery_Work()
+    {
+        var engine = new MotionLockAdaptiveEngine();
+        var settings = new AppSettings { HardwareAcceleration = true, AdaptiveProfile = "Auto" };
+
+        // Paused playback suspends decoding
+        var pausedEval = engine.Evaluate(settings, isPaused: true);
+        Assert.True(pausedEval.ShouldPauseDecoding);
+        Assert.False(pausedEval.UseHardwareDecode);
+        Assert.Equal(0, pausedEval.TargetFpsCap);
+
+        // Degraded frame pacing informs user explicitly (never silent quality drop)
+        var degradedEval = engine.Evaluate(settings, isPaused: false, observedFps: 14.0, avgFrameIntervalMs: 72.0, droppedFrames: 25);
+        Assert.True(degradedEval.QualityReduced);
+        Assert.False(string.IsNullOrWhiteSpace(degradedEval.UserNotice));
+
+        // Repeated decoder failures trigger software fallback with notice
+        engine.RecordDecoderFailure(settings);
+        var fallbackEval = engine.RecordDecoderFailure(settings);
+        Assert.True(engine.IsSoftwareFallbackActive);
+        Assert.False(fallbackEval.UseHardwareDecode);
+        Assert.True(fallbackEval.QualityReduced);
+        Assert.False(string.IsNullOrWhiteSpace(fallbackEval.UserNotice));
+
+        // Manual override respects user control
+        var manualSettings = new AppSettings { AdaptiveManualOverride = true, HardwareAcceleration = false };
+        engine.ResetFailures();
+        var manualEval = engine.Evaluate(manualSettings, isPaused: false);
+        Assert.Equal(AdaptiveProfileKind.Manual, manualEval.Profile);
+        Assert.False(manualEval.UseHardwareDecode);
+
+        // ProductionDiagnosticsService privacy & export checks
+        var redacted = AppLogger.RedactPersonalPaths(@"Failed loading C:\Users\Someone\Videos\private.mp4");
+        Assert.DoesNotContain(@"C:\Users\Someone", redacted);
+        Assert.Contains("<USER_PROFILE>", redacted);
+
+        var report = ProductionDiagnosticsService.Collect(settings, engine, wallpaperStatus: @"Playing C:\Users\Someone\clip.mp4");
+        Assert.Equal("1.0.1", report.ApplicationVersion);
+        Assert.NotEmpty(report.Checks);
+        Assert.DoesNotContain(@"C:\Users\Someone", report.WallpaperRenderingStatus);
+
+        string jsonPath = Path.Combine(_tempDir, "diag.json");
+        string txtPath = Path.Combine(_tempDir, "diag.txt");
+        ProductionDiagnosticsService.ExportJson(report, jsonPath);
+        ProductionDiagnosticsService.ExportTxt(report, txtPath);
+        Assert.True(File.Exists(jsonPath));
+        Assert.True(File.Exists(txtPath));
+        Assert.DoesNotContain(@"C:\Users\Someone", File.ReadAllText(jsonPath));
+        Assert.DoesNotContain(@"C:\Users\Someone", File.ReadAllText(txtPath));
+    }
+
+    [Fact]
+    public void AdaptiveEngine_Profiles_MediaChangeReset_And_LibVlcOptions_Work()
+    {
+        var engine = new MotionLockAdaptiveEngine();
+        var quality = engine.Evaluate(new AppSettings { HardwareAcceleration = true, AdaptiveProfile = "Quality" }, isPaused: false);
+        var balanced = engine.Evaluate(new AppSettings { HardwareAcceleration = true, AdaptiveProfile = "Balanced" }, isPaused: false);
+        var powerSaver = engine.Evaluate(new AppSettings { HardwareAcceleration = true, AdaptiveProfile = "PowerSaver" }, isPaused: false);
+        var manualSw = engine.Evaluate(new AppSettings { HardwareAcceleration = false, AdaptiveManualOverride = true, AdaptiveProfile = "Manual" }, isPaused: false);
+
+        Assert.Equal(60, quality.TargetFpsCap);
+        Assert.Equal(30, balanced.TargetFpsCap);
+        Assert.Equal(24, powerSaver.TargetFpsCap);
+        Assert.True(powerSaver.QualityReduced);
+        Assert.False(manualSw.UseHardwareDecode);
+        Assert.Equal(30, manualSw.TargetFpsCap);
+
+        var qualityOpts = MotionLockAdaptiveEngine.BuildLibVlcMediaOptions(quality);
+        var powerOpts = MotionLockAdaptiveEngine.BuildLibVlcMediaOptions(powerSaver);
+        var manualSwOpts = MotionLockAdaptiveEngine.BuildLibVlcMediaOptions(manualSw);
+        Assert.Contains(":avcodec-hw=any", qualityOpts);
+        Assert.Contains(":avcodec-skiploopfilter=4", powerOpts);
+        Assert.Contains(":avcodec-threads=2", powerOpts);
+        Assert.Contains(":avcodec-hw=none", manualSwOpts);
+
+        // Begin media A, trigger software fallback, verify same media keeps fallback, new media B resets
+        string mediaA = Path.Combine(_tempDir, "a.mp4");
+        string mediaB = Path.Combine(_tempDir, "b.mp4");
+        var settings = new AppSettings { HardwareAcceleration = true, AdaptiveProfile = "Auto" };
+
+        engine.BeginMedia(mediaA);
+        engine.RecordDecoderFailure(settings);
+        var fallbackEval = engine.RecordDecoderFailure(settings);
+        Assert.True(engine.IsSoftwareFallbackActive);
+        Assert.False(fallbackEval.UseHardwareDecode);
+        Assert.Contains(":avcodec-hw=none", MotionLockAdaptiveEngine.BuildLibVlcMediaOptions(fallbackEval));
+
+        // Same media does NOT clear fallback
+        engine.BeginMedia(mediaA);
+        Assert.True(engine.IsSoftwareFallbackActive);
+
+        // Switching to media B resets recovery state cleanly
+        engine.BeginMedia(mediaB);
+        Assert.False(engine.IsSoftwareFallbackActive);
+        Assert.Equal(0, engine.ConsecutiveDecoderFailures);
+    }
+
+    [Fact]
+    public void ProductionDiagnostics_DistinguishesIdleVsActiveDecode_And_SessionType()
+    {
+        var engine = new MotionLockAdaptiveEngine();
+        var settings = new AppSettings { HardwareAcceleration = true, AdaptiveProfile = "Auto" };
+
+        var idleReport = ProductionDiagnosticsService.Collect(
+            settings, engine, wallpaperStatus: "Idle", isWallpaperPlaying: false, isHardwareDecodeActuallyActive: false);
+        Assert.Contains("Inactive", idleReport.HardwareDecodingMode);
+        Assert.DoesNotContain("[Active]", idleReport.HardwareDecodingMode);
+
+        var activeReport = ProductionDiagnosticsService.Collect(
+            settings, engine, wallpaperStatus: "Playing", isWallpaperPlaying: true, isHardwareDecodeActuallyActive: true);
+        Assert.Contains("Unknown", activeReport.HardwareDecodingMode);
+
+        // Verify truthful HW decoder state transitions
+        VlcEngineService.ResetDecoderTelemetry(hwRequested: true, hwAvailable: false);
+        Assert.Equal(HardwareDecodeRuntimeState.Unsupported, VlcEngineService.HardwareDecodeState);
+
+        VlcEngineService.ResetDecoderTelemetry(hwRequested: true, hwAvailable: true);
+        Assert.Equal(HardwareDecodeRuntimeState.Unknown, VlcEngineService.HardwareDecodeState);
+
+        VlcEngineService.MarkSoftwareFallback("Test fallback");
+        Assert.Equal(HardwareDecodeRuntimeState.SoftwareFallback, VlcEngineService.HardwareDecodeState);
+        var fallbackReport = ProductionDiagnosticsService.Collect(
+            settings, engine, wallpaperStatus: "Playing", isWallpaperPlaying: true, isHardwareDecodeActuallyActive: false);
+        Assert.Contains("SoftwareFallback", fallbackReport.HardwareDecodingMode);
+
+        // Verify LibVLC log parser detects D3D11VA and direct3d11 vout from [main] / [direct3d11]
+        VlcEngineService.ResetDecoderTelemetry(hwRequested: true, hwAvailable: true);
+        VlcEngineService.ProcessLogLine("avcodec", "Using D3D11VA (Intel(R) Arc(TM) 130T GPU (8GB), vendor 32902, device 32091, revision 8)");
+        VlcEngineService.ProcessLogLine("main", "using video output display module \"direct3d11\"");
+        Assert.Equal(HardwareDecodeRuntimeState.Active, VlcEngineService.HardwareDecodeState);
+        Assert.Equal("D3D11VA", VlcEngineService.SelectedDecoderName);
+        Assert.Equal("direct3d11", VlcEngineService.SelectedVoutName);
+
+        VlcEngineService.ProcessLogLine("avcodec", "hardware acceleration failed, falling back to software");
+        Assert.Equal(HardwareDecodeRuntimeState.SoftwareFallback, VlcEngineService.HardwareDecodeState);
+
+        var dispDiag = DisplayCapabilityDiagnostics.Inspect();
+        if (!dispDiag.IsPhysicalInteractiveSession)
+        {
+            var dispCheck = Assert.Single(idleReport.Checks, c => c.Category == "Display");
+            Assert.Equal(DiagnosticStatus.WARNING, dispCheck.Status);
+            Assert.Contains("NOT physical WorkerW validation", dispCheck.Detail);
+        }
+    }
+
+    [Fact]
+    public async Task ChimeraLockSync_SessionLockUnlock_Duplicates_And_SleepResume_Work()
+    {
+        string videoPath = Path.Combine(_tempDir, "chimera_video.mp4");
+        File.WriteAllBytes(videoPath, new byte[64]);
+        string cacheDir = Path.Combine(_tempDir, "prelock_cache_1");
+        int pauses = 0, resumes = 0;
+        long? resumedPos = null;
+
+        using var cache = new PreLockFrameCacheService(
+            cacheDirectory: cacheDir,
+            customExtractor: (path, posMs, tempOut, ct) =>
+            {
+                File.WriteAllBytes(tempOut, new byte[] { 1, 2, 3, 4 });
+                return Task.FromResult((true, 1920, 1080));
+            });
+
+        Assert.True(await cache.RefreshAsync(videoPath, 4250));
+
+        using var svc = new ChimeraLockSyncService(
+            pausePlayback: () => pauses++,
+            resumePlayback: pos => { resumes++; resumedPos = pos; },
+            getPlaybackState: () => (videoPath, 4250),
+            preLockCache: cache,
+            isSyncEnabled: () => true,
+            applyLockImageAsync: (jpg, ct) => Task.FromResult(new LockScreenApplyResult(
+                LockScreenApplyStatus.AppliedProgrammatically, jpg, "OK", false)),
+            subscribeSystemEvents: false);
+
+        await svc.HandleSessionLockAsync();
+        await svc.HandleSessionLockAsync(); // duplicate lock ignored
+        Assert.Equal(1, pauses);
+
+        await svc.HandleSessionUnlockAsync();
+        await svc.HandleSessionUnlockAsync(); // duplicate unlock ignored
+        Assert.Equal(1, resumes);
+        Assert.Equal(4250, resumedPos);
+
+        // Sleep / Resume while unlocked
+        svc.HandlePowerSuspend();
+        Assert.Equal(2, pauses);
+        svc.HandlePowerResume();
+        Assert.Equal(2, resumes);
+
+        // Sleep / Resume while locked should NOT resume until SessionUnlock
+        await svc.HandleSessionLockAsync();
+        svc.HandlePowerSuspend();
+        svc.HandlePowerResume();
+        Assert.Equal(2, resumes);
+        await svc.HandleSessionUnlockAsync();
+        Assert.Equal(3, resumes);
+
+        var snap = svc.GetSnapshot();
+        Assert.Equal(2, snap.LockCount);
+        Assert.Equal(2, snap.UnlockCount);
+        Assert.Equal(1, snap.DuplicateLockIgnoredCount);
+        Assert.Equal(1, snap.DuplicateUnlockIgnoredCount);
+        Assert.Equal(2, snap.SleepCount);
+        Assert.Equal(2, snap.ResumeCount);
+        Assert.Equal(0, snap.FailedHandoffCount);
+        Assert.True(snap.LastFrameAgeAtLockMs >= 0);
+        Assert.True(snap.LastLockCallbackDurationMs >= 0);
+    }
+
+    [Fact]
+    public async Task ChimeraLockSync_HandlesMissingCache_FailedImageUpdate_Timeout_And_UnlockDuringApply()
+    {
+        string emptyCacheDir = Path.Combine(_tempDir, "prelock_empty");
+        string missingFallback = Path.Combine(_tempDir, "no_such_fallback.jpg");
+        int applyCalls = 0;
+
+        // 1. Empty cache & no fallback -> preserves existing Lock Screen without calling apply
+        using var emptyCache = new PreLockFrameCacheService(emptyCacheDir);
+        using var preserveSvc = new ChimeraLockSyncService(
+            pausePlayback: () => { },
+            resumePlayback: _ => { },
+            getPlaybackState: () => (Path.Combine(_tempDir, "missing.mp4"), 100),
+            preLockCache: emptyCache,
+            applyLockImageAsync: (jpg, _) => { applyCalls++; return Task.FromResult(new LockScreenApplyResult(LockScreenApplyStatus.AppliedProgrammatically, jpg, "OK", false)); },
+            fallbackExportPath: missingFallback,
+            subscribeSystemEvents: false);
+        await preserveSvc.HandleSessionLockAsync();
+        Assert.Equal(0, applyCalls);
+        Assert.Equal(1, preserveSvc.GetSnapshot().PreservedExistingCount);
+        await preserveSvc.HandleSessionUnlockAsync();
+
+        // 2. Fallback to last exported frame when primary cache is empty
+        string validFallback = Path.Combine(_tempDir, "last_exported.jpg");
+        File.WriteAllBytes(validFallback, new byte[] { 10, 20, 30 });
+        using var fallbackSvc = new ChimeraLockSyncService(
+            pausePlayback: () => { },
+            resumePlayback: _ => { },
+            getPlaybackState: () => (Path.Combine(_tempDir, "missing2.mp4"), 100),
+            preLockCache: emptyCache,
+            applyLockImageAsync: (jpg, _) => Task.FromResult(new LockScreenApplyResult(LockScreenApplyStatus.AppliedProgrammatically, jpg, "Fallback OK", false)),
+            fallbackExportPath: validFallback,
+            subscribeSystemEvents: false);
+        await fallbackSvc.HandleSessionLockAsync();
+        Assert.Equal(1, fallbackSvc.GetSnapshot().FallbackHandoffCount);
+        await fallbackSvc.HandleSessionUnlockAsync();
+
+        // 3. Failed LockScreen.SetImageFileAsync
+        string videoPath = Path.Combine(_tempDir, "valid_stub.mp4");
+        File.WriteAllBytes(videoPath, new byte[64]);
+        using var populatedCache = new PreLockFrameCacheService(
+            Path.Combine(_tempDir, "prelock_populated"),
+            (_, _, jpg, _) => { File.WriteAllBytes(jpg, new byte[] { 1, 2 }); return Task.FromResult((true, 1280, 720)); });
+        Assert.True(await populatedCache.RefreshAsync(videoPath, 500));
+
+        using var failApiSvc = new ChimeraLockSyncService(
+            pausePlayback: () => { },
+            resumePlayback: _ => { },
+            getPlaybackState: () => (videoPath, 500),
+            preLockCache: populatedCache,
+            applyLockImageAsync: (jpg, _) => Task.FromResult(new LockScreenApplyResult(
+                LockScreenApplyStatus.Failed, jpg, "Simulated API rejection", false)),
+            subscribeSystemEvents: false);
+        await failApiSvc.HandleSessionLockAsync();
+        var failSnap = failApiSvc.GetSnapshot();
+        Assert.Equal(1, failSnap.FailedHandoffCount);
+        Assert.Contains("Simulated API rejection", failSnap.LastHandoffResult);
+        await failApiSvc.HandleSessionUnlockAsync();
+
+        // 4. Timeout during image application
+        using var timeoutSvc = new ChimeraLockSyncService(
+            pausePlayback: () => { },
+            resumePlayback: _ => { },
+            getPlaybackState: () => (videoPath, 500),
+            preLockCache: populatedCache,
+            applyLockImageAsync: async (jpg, ct) =>
+            {
+                await Task.Delay(5000, ct);
+                return new LockScreenApplyResult(LockScreenApplyStatus.AppliedProgrammatically, jpg, "Late", false);
+            },
+            applyTimeout: TimeSpan.FromMilliseconds(80),
+            subscribeSystemEvents: false);
+        await timeoutSvc.HandleSessionLockAsync();
+        Assert.Equal(1, timeoutSvc.GetSnapshot().TimedOutHandoffCount);
+        await timeoutSvc.HandleSessionUnlockAsync();
+
+        // 5. Rapid unlock during image application cancels cleanly
+        using var applyStarted = new ManualResetEventSlim(false);
+        using var cancelSvc = new ChimeraLockSyncService(
+            pausePlayback: () => { },
+            resumePlayback: _ => { },
+            getPlaybackState: () => (videoPath, 1000),
+            preLockCache: populatedCache,
+            applyLockImageAsync: async (jpg, ct) =>
+            {
+                applyStarted.Set();
+                await Task.Delay(5000, ct);
+                return new LockScreenApplyResult(LockScreenApplyStatus.AppliedProgrammatically, jpg, "Late", false);
+            },
+            applyTimeout: TimeSpan.FromSeconds(10),
+            subscribeSystemEvents: false);
+
+        var lockTask = cancelSvc.HandleSessionLockAsync();
+        Assert.True(applyStarted.Wait(2000));
+        await cancelSvc.HandleSessionUnlockAsync();
+        await lockTask;
+        Assert.Equal(1, cancelSvc.GetSnapshot().CancelledHandoffCount);
+    }
+
+    [Fact]
+    public async Task PreLockFrameCache_GenerationGuard_IoErrors_And_Shutdown_Work()
+    {
+        string videoA = Path.Combine(_tempDir, "gen_a.mp4");
+        string videoB = Path.Combine(_tempDir, "gen_b.mp4");
+        File.WriteAllBytes(videoA, new byte[64]);
+        File.WriteAllBytes(videoB, new byte[64]);
+        string cacheDir = Path.Combine(_tempDir, "prelock_gen_test");
+
+        // 1. Stale generation cannot overwrite newer media/seek generation
+        using var gate = new ManualResetEventSlim(false);
+        using var started = new ManualResetEventSlim(false);
+        using var cache = new PreLockFrameCacheService(
+            cacheDir,
+            async (path, posMs, tempOut, ct) =>
+            {
+                if (path == videoA)
+                {
+                    await Task.Run(() =>
+                    {
+                        started.Set();
+                        gate.Wait(2000);
+                    });
+                }
+                File.WriteAllBytes(tempOut, new byte[] { 7, 8, 9 });
+                return (true, 1280, 720);
+            });
+
+        var oldRefresh = cache.RefreshAsync(videoA, 100);
+        Assert.True(started.Wait(2000));
+        cache.NotifyMediaChanged(videoB);
+        gate.Set();
+        Assert.False(await oldRefresh);
+        Assert.True(cache.GetMetrics().StaleDiscardCount >= 1);
+
+        // Newer generation succeeds and cleans up obsolete files
+        Assert.True(await cache.RefreshAsync(videoB, 200));
+        Assert.True(cache.TryGetBestFrame(videoB, TimeSpan.FromMinutes(1), out var frame, out bool isFallback));
+        Assert.False(isFallback);
+        Assert.NotNull(frame);
+
+        // 2. IOException / UnauthorizedAccessException leaves zero .tmp files and preserves previous valid frame
+        using var ioErrCache = new PreLockFrameCacheService(
+            Path.Combine(_tempDir, "prelock_io_err"),
+            (_, _, _, _) => throw new IOException("Simulated disk full"));
+        Assert.False(await ioErrCache.RefreshAsync(videoA, 0));
+        Assert.Equal(1, ioErrCache.GetMetrics().ErrorCount);
+
+        using var authErrCache = new PreLockFrameCacheService(
+            Path.Combine(_tempDir, "prelock_auth_err"),
+            (_, _, _, _) => throw new UnauthorizedAccessException("Simulated access denied"));
+        Assert.False(await authErrCache.RefreshAsync(videoA, 0));
+        Assert.Equal(1, authErrCache.GetMetrics().ErrorCount);
+
+        // 3. Shutdown/Dispose during active capture does not throw
+        using var dispStarted = new ManualResetEventSlim(false);
+        var dispCache = new PreLockFrameCacheService(
+            Path.Combine(_tempDir, "prelock_dispose"),
+            async (_, _, _, ct) =>
+            {
+                dispStarted.Set();
+                await Task.Delay(5000, ct);
+                return (true, 1280, 720);
+            });
+        var pending = dispCache.RefreshAsync(videoA, 0);
+        Assert.True(dispStarted.Wait(2000));
+        dispCache.Dispose();
+        Assert.False(await pending);
+    }
+
+    [Fact]
+    public async Task WallpaperLifecycleCoordinator_StopAndRepeatedStop_CleanupMultiMonitorAndRotation_Work()
+    {
+        string photo1 = Path.Combine(_tempDir, "stop1.png");
+        string photo2 = Path.Combine(_tempDir, "stop2.png");
+        CreateSamplePng(photo1, 128, 72);
+        CreateSamplePng(photo2, 128, 72);
+
+        var coordinator = new WallpaperLifecycleCoordinator();
+        var startCt = coordinator.BeginStartOperation();
+        Assert.False(startCt.IsCancellationRequested);
+
+        using var rotation = new WallpaperRotationService();
+        var pl = new List<MediaLibraryItem>
+        {
+            MediaLibraryService.CreateItemMetadataOnly(photo1),
+            MediaLibraryService.CreateItemMetadataOnly(photo2)
+        };
+        rotation.Start(pl, "Sequential", TimeSpan.FromSeconds(60), _ => Task.CompletedTask);
+        Assert.Equal(RotationState.Running, rotation.State);
+
+        var fakeHost = new FakeWorkerWHost { SucceedWorkerW = true };
+        var windows = new List<PlaybackWindow>();
+        WallpaperStopResult? res1 = null;
+        WallpaperStopResult? res2 = null;
+
+        await SharedWpfDispatcher.Value.InvokeAsync(async () =>
+        {
+            var w1 = new PlaybackWindow(photo1, PlaybackMode.DesktopWallpaper, new AppSettings(), fakeHost);
+            var w2 = new PlaybackWindow(photo2, PlaybackMode.DesktopWallpaper, new AppSettings(), fakeHost);
+            w1.Show();
+            w2.Show();
+            w1.AttachToDesktop(allowFallbackOverride: false);
+            w2.AttachToDesktop(allowFallbackOverride: false);
+            windows.Add(w1);
+            windows.Add(w2);
+
+            res1 = await coordinator.StopWallpaperAsync(
+                collectWindows: () => windows,
+                clearTrackedWindows: () => windows.Clear(),
+                rotationService: rotation,
+                preLockCache: null,
+                restorePreviousWallpaper: false,
+                desktopHost: fakeHost);
+
+            // Idempotent second Stop
+            res2 = await coordinator.StopWallpaperAsync(
+                collectWindows: () => windows,
+                clearTrackedWindows: () => windows.Clear(),
+                rotationService: rotation,
+                preLockCache: null,
+                restorePreviousWallpaper: false,
+                desktopHost: fakeHost);
+        }).Task.Unwrap();
+
+        Assert.True(startCt.IsCancellationRequested);
+        Assert.NotNull(res1);
+        Assert.True(res1!.Success);
+        Assert.Equal(2, res1.WindowsClosed);
+        Assert.Equal(0, res1.RemainingWindows);
+        Assert.Equal(0, res1.RemainingActivePlayers);
+        Assert.Equal(RotationState.Stopped, rotation.State);
+        Assert.Equal(WallpaperLifecycleState.Idle, coordinator.State);
+
+        Assert.NotNull(res2);
+        Assert.True(res2!.Success);
+        Assert.Equal(0, res2.WindowsClosed);
+    }
+
+    [Fact]
+    public void WindowsEditionCapabilityService_SupportsHomeAndPro_WithoutEnterpriseDependencies()
+    {
+        foreach (var ed in new[] { "Core", "CoreSingleLanguage", "Professional", "ProfessionalWorkstation", "Enterprise" })
+        {
+            var caps = WindowsEditionCapabilityService.Inspect(ed);
+            Assert.True(caps.IsSupportedConsumerOrEnterpriseEdition);
+            Assert.True(caps.DesktopWallpaperSupported);
+            Assert.True(caps.ScreensaverSupported);
+            Assert.False(caps.ContinuousPinScreenVideoSupported);
+        }
+    }
+
+    [Fact]
+    public async Task SingleInstanceService_StopAndExitPipeCommand_TriggersCallback()
+    {
+        using var primary = new SingleInstanceService();
+        using var stopRequested = new ManualResetEventSlim(false);
+        Assert.True(primary.TryAcquirePrimary(() => { }, () => stopRequested.Set()));
+        Assert.True(SingleInstanceService.SignalExistingInstance("STOP_AND_EXIT"));
+        Assert.True(await Task.Run(() => stopRequested.Wait(TimeSpan.FromSeconds(3))));
+    }
+
+    [Fact]
+    public async Task WallpaperLifecycleCoordinator_RestorePreviousWallpaper_And_ExplorerRestartRecovery_Work()
+    {
+        string photo = Path.Combine(_tempDir, "explorer_restart.png");
+        CreateSamplePng(photo, 128, 72);
+        var coordinator = new WallpaperLifecycleCoordinator();
+        var fakeHost = new FakeWorkerWHost { SucceedWorkerW = true };
+        var windows = new List<PlaybackWindow>();
+        WallpaperStopResult? res = null;
+
+        await SharedWpfDispatcher.Value.InvokeAsync(async () =>
+        {
+            var win = new PlaybackWindow(photo, PlaybackMode.DesktopWallpaper, new AppSettings(), fakeHost);
+            win.Show();
+            win.AttachToDesktop(allowFallbackOverride: false);
+            windows.Add(win);
+            coordinator.MarkActive();
+            Assert.Equal(WallpaperLifecycleState.Active, coordinator.State);
+
+            // Simulate Explorer restart / Restore Previous Wallpaper cleanup
+            res = await coordinator.StopWallpaperAsync(
+                collectWindows: () => windows,
+                clearTrackedWindows: () => windows.Clear(),
+                rotationService: null,
+                preLockCache: null,
+                restorePreviousWallpaper: true,
+                desktopHost: fakeHost);
+        }).Task.Unwrap();
+
+        Assert.NotNull(res);
+        Assert.True(res!.Success);
+        Assert.True(res.WallpaperRestored);
+        Assert.Equal(0, res.RemainingWindows);
+        Assert.Equal(0, res.RemainingActivePlayers);
+        Assert.True(fakeHost.DetachedCalled);
+    }
+
+    [Fact]
+    public void VlcEngineService_PlayerLifecycle_TracksRegistrationsCleanly()
+    {
+        int baseline = VlcEngineService.ActivePlayerCount;
+        VlcEngineService.RegisterActivePlayer();
+        Assert.Equal(baseline + 1, VlcEngineService.ActivePlayerCount);
+        VlcEngineService.UnregisterActivePlayer();
+        Assert.Equal(baseline, VlcEngineService.ActivePlayerCount);
+    }
+
+    [Fact]
+    public void AdaptiveEngine_RepeatedErrors_And_ProfileSwitching_Work()
+    {
+        var engine = new MotionLockAdaptiveEngine();
+        var settings = new AppSettings { HardwareAcceleration = true, AdaptiveProfile = "Auto" };
+
+        foreach (var profile in new[] { "Auto", "Quality", "Balanced", "PowerSaver", "Manual" })
+        {
+            settings.AdaptiveProfile = profile;
+            settings.AdaptiveManualOverride = profile == "Manual";
+            var eval = engine.Evaluate(settings, isPaused: false);
+            Assert.True(eval.TargetFpsCap is 24 or 30 or 60);
+            Assert.NotEmpty(MotionLockAdaptiveEngine.BuildLibVlcMediaOptions(eval));
+        }
+
+        // Repeated errors (3+) keep fallback active without flipping back to HW
+        settings.AdaptiveProfile = "Auto";
+        settings.AdaptiveManualOverride = false;
+        engine.BeginMedia(Path.Combine(_tempDir, "video1.mp4"));
+        var e1 = engine.RecordDecoderFailure(settings);
+        Assert.False(engine.IsSoftwareFallbackActive);
+        var e2 = engine.RecordDecoderFailure(settings);
+        Assert.True(engine.IsSoftwareFallbackActive);
+        Assert.False(e2.UseHardwareDecode);
+        var e3 = engine.RecordDecoderFailure(settings);
+        Assert.True(engine.IsSoftwareFallbackActive);
+        Assert.False(e3.UseHardwareDecode);
+
+        // Switching media resets fallback
+        engine.BeginMedia(Path.Combine(_tempDir, "video2.mp4"));
+        Assert.False(engine.IsSoftwareFallbackActive);
+        Assert.Equal(0, engine.ConsecutiveDecoderFailures);
+    }
+
+    [Fact]
+    public void PlaybackWindow_MultipleInstances_PauseResumeRestart_And_CloseCleanup_NoLeaks()
+    {
+        Exception? threadEx = null;
+        int baselinePlayers = VlcEngineService.ActivePlayerCount;
+        string photo1 = Path.Combine(_tempDir, "multi1.png");
+        string photo2 = Path.Combine(_tempDir, "multi2.png");
+        CreateSamplePng(photo1, 128, 72);
+        CreateSamplePng(photo2, 128, 72);
+
+        SharedWpfDispatcher.Value.Invoke(() =>
+        {
+            try
+            {
+                var w1 = new PlaybackWindow(photo1, PlaybackMode.DesktopWallpaper, new AppSettings { AdaptiveProfile = "Balanced" });
+                var w2 = new PlaybackWindow(photo2, PlaybackMode.DesktopWallpaper, new AppSettings { AdaptiveProfile = "PowerSaver" });
+                w1.Show();
+                w2.Show();
+
+                // Ensure photo1 & photo2 reach Playing via Loaded -> StartMediaPlayback
+                var deadline = DateTime.UtcNow.AddSeconds(3);
+                while ((w1.CurrentState != VideoPlaybackState.Playing || w2.CurrentState != VideoPlaybackState.Playing) &&
+                       DateTime.UtcNow < deadline)
+                {
+                    var frame = new System.Windows.Threading.DispatcherFrame();
+                    System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(
+                        System.Windows.Threading.DispatcherPriority.ApplicationIdle,
+                        new Action(() => frame.Continue = false));
+                    System.Windows.Threading.Dispatcher.PushFrame(frame);
+                    Thread.Sleep(25);
+                }
+
+                Assert.Equal(VideoPlaybackState.Playing, w1.CurrentState);
+                Assert.Equal(VideoPlaybackState.Playing, w2.CurrentState);
+                w1.PausePlayback();
+                Assert.Equal(VideoPlaybackState.Paused, w1.CurrentState);
+                w1.ResumePlayback();
+                Assert.Equal(VideoPlaybackState.Playing, w1.CurrentState);
+                w2.RestartPlayback();
+                w2.StopPlayback();
+
+                w1.Close();
+                w2.Close();
+            }
+            catch (Exception ex)
+            {
+                threadEx = ex;
+            }
+        });
+        Assert.Null(threadEx);
+        Assert.Equal(baselinePlayers, VlcEngineService.ActivePlayerCount);
+    }
+
+    private sealed class FakeWorkerWHost : IDesktopHostService
+    {
+        public bool SucceedWorkerW { get; set; } = true;
+        public bool DetachedCalled { get; private set; }
+        public bool LastAllowFallback { get; private set; }
+        public IntPtr FakeWorkerHandle { get; } = new(0x12345);
+
+        public DesktopAttachResult Attach(IntPtr windowHandle, bool allowFallback)
+        {
+            LastAllowFallback = allowFallback;
+            return SucceedWorkerW
+                ? new DesktopAttachResult(true, DesktopHostMode.WorkerW, FakeWorkerHandle, "Fake WorkerW attached.")
+                : new DesktopAttachResult(false, DesktopHostMode.None, IntPtr.Zero, "WorkerW unavailable.");
+        }
+
+        public DesktopAttachResult AttachToBounds(IntPtr windowHandle, int x, int y, int width, int height, bool allowFallback)
+            => Attach(windowHandle, allowFallback);
+
+        public void UpdateBounds(IntPtr windowHandle) { }
+        public void DetachAndRestore(IntPtr windowHandle, IntPtr hostHandle, DesktopHostMode mode) => DetachedCalled = true;
+        public bool AttachToPreviewHost(IntPtr windowHandle, IntPtr previewParentHandle) => false;
+    }
+
+    [Fact]
+    public void PlaybackWindow_StrictWorkerWAttach_RecoveryAndActiveShutdown_Work()
+    {
+        Exception? threadEx = null;
+        int baselinePlayers = VlcEngineService.ActivePlayerCount;
+        string photo1 = Path.Combine(_tempDir, "ww1.png");
+        string photo2 = Path.Combine(_tempDir, "ww2.png");
+        CreateSamplePng(photo1, 160, 90);
+        CreateSamplePng(photo2, 160, 90);
+
+        SharedWpfDispatcher.Value.Invoke(() =>
+        {
+            try
+            {
+                var fakeHost = new FakeWorkerWHost { SucceedWorkerW = true };
+                var w1 = new PlaybackWindow(photo1, PlaybackMode.DesktopWallpaper, new AppSettings { AllowDesktopFallback = true }, fakeHost);
+                w1.Show();
+                var res = w1.AttachToDesktop(allowFallbackOverride: false);
+                Assert.True(res.Success);
+                Assert.False(fakeHost.LastAllowFallback);
+                Assert.Equal(DesktopHostMode.WorkerW, w1.ActiveHostMode);
+                Assert.Equal(fakeHost.FakeWorkerHandle, w1.DesktopHostHandle);
+
+                // Stop, restart, and shut down while active
+                w1.StopPlayback();
+                Assert.Equal(VideoPlaybackState.Stopped, w1.CurrentState);
+                w1.RestartPlayback();
+                w1.Close();
+                Assert.True(fakeHost.DetachedCalled);
+
+                // Strict WorkerW attach failure must refuse fallback
+                var failHost = new FakeWorkerWHost { SucceedWorkerW = false };
+                var w2 = new PlaybackWindow(photo2, PlaybackMode.DesktopWallpaper, new AppSettings { AllowDesktopFallback = true }, failHost);
+                w2.Show();
+                var failRes = w2.AttachToDesktop(allowFallbackOverride: false);
+                Assert.False(failRes.Success);
+                Assert.Equal(DesktopHostMode.None, w2.ActiveHostMode);
+                w2.Close();
+            }
+            catch (Exception ex)
+            {
+                threadEx = ex;
+            }
+        });
+        Assert.Null(threadEx);
+        Assert.Equal(baselinePlayers, VlcEngineService.ActivePlayerCount);
+    }
+
+    [Fact]
+    public void WindowsScreensaverService_ValidationRegistrationAndScrSync_Work()
+    {
+        Assert.False(WindowsScreensaverService.ValidateMediaForScreensaver(null).IsValid);
+        Assert.False(WindowsScreensaverService.ValidateMediaForScreensaver(Path.Combine(_tempDir, "missing.mp4")).IsValid);
+
+        string badTxt = Path.Combine(_tempDir, "notmedia.txt");
+        File.WriteAllText(badTxt, "hello");
+        Assert.False(WindowsScreensaverService.ValidateMediaForScreensaver(badTxt).IsValid);
+
+        string photo = Path.Combine(_tempDir, "saver.png");
+        CreateSamplePng(photo, 128, 72);
+        var photoRes = WindowsScreensaverService.ValidateMediaForScreensaver(photo);
+        Assert.True(photoRes.IsValid);
+        Assert.True(photoRes.IsPhoto);
+
+        // .scr sync from sibling .exe
+        string fakeBinDir = Path.Combine(_tempDir, "scr_sync");
+        Directory.CreateDirectory(fakeBinDir);
+        string fakeExe = Path.Combine(fakeBinDir, "MotionLockStudio.exe");
+        string fakeScr = Path.Combine(fakeBinDir, "MotionLockStudio.scr");
+        File.WriteAllBytes(fakeExe, new byte[] { 1, 2, 3, 4, 5, 6 });
+        var resolvedScr = WindowsScreensaverService.ResolveInstalledOrSiblingScrPath(fakeExe);
+        Assert.Equal(fakeScr, resolvedScr);
+        Assert.True(File.Exists(fakeScr));
+        Assert.Equal(6, new FileInfo(fakeScr).Length);
+
+        // Disposable HKCU registration check (never alters ScreenSaverIsSecure)
+        string testSubKey = $@"Software\MotionLockStudio_Tests\Screensaver_{Guid.NewGuid():N}";
+        try
+        {
+            using (var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(testSubKey))
+            {
+                k!.SetValue("ScreenSaverIsSecure", "1");
+                k.SetValue("ScreenSaveTimeOut", "120");
+            }
+
+            Assert.True(WindowsScreensaverService.RegisterAsWindowsScreensaver(fakeScr, out _, testSubKey));
+            var status = WindowsScreensaverService.GetRegistrationStatus(fakeScr, testSubKey);
+            Assert.True(status.IsRegistered);
+            Assert.True(status.IsActive);
+            Assert.Equal(fakeScr, status.RegisteredPath);
+            Assert.True(status.PasswordOnResume);
+            Assert.Equal(120, status.TimeoutSeconds);
+        }
+        finally
+        {
+            Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(testSubKey, throwOnMissingSubKey: false);
+        }
+    }
+
+    [Fact]
+    public void ScreensaverArgsParser_HandlesColonAndInvalidPreviewVariants()
+    {
+        var cColon = ScreensaverArgsParser.Parse(new[] { "/c:987654" });
+        Assert.Equal(ScreensaverCommand.Configure, cColon.Command);
+
+        var pColon = ScreensaverArgsParser.Parse(new[] { "/p:456789" });
+        Assert.Equal(ScreensaverCommand.Preview, pColon.Command);
+        Assert.Equal(new IntPtr(456789), pColon.PreviewHwnd);
+
+        var pNoHwnd = ScreensaverArgsParser.Parse(new[] { "/p" });
+        Assert.Equal(ScreensaverCommand.Preview, pNoHwnd.Command);
+        Assert.Equal(IntPtr.Zero, pNoHwnd.PreviewHwnd);
+
+        var sUpper = ScreensaverArgsParser.Parse(new[] { "/S" });
+        Assert.Equal(ScreensaverCommand.StartFullScreen, sUpper.Command);
+    }
+
+    [Fact]
+    public async Task PlaybackWindow_ScreensaverFull_Preview_MissingMedia_And_RepeatedClose_Clean()
+    {
+        string photo = Path.Combine(_tempDir, "saver_loop.png");
+        CreateSamplePng(photo, 160, 90);
+        int baselinePlayers = VlcEngineService.ActivePlayerCount;
+
+        // Default ScreensaverMuted is true and persists
+        var settings = new AppSettings { ScreensaverMediaPath = photo };
+        Assert.True(settings.ScreensaverMuted);
+
+        Exception? threadEx = null;
+        await SharedWpfDispatcher.Value.InvokeAsync(() =>
+        {
+            try
+            {
+                // 1. Missing media fails safely without throwing
+                var missingWin = new PlaybackWindow(Path.Combine(_tempDir, "missing_saver.mp4"), PlaybackMode.ScreensaverFull, settings);
+                missingWin.Show();
+                Assert.Equal(VideoPlaybackState.Failed, missingWin.CurrentState);
+                missingWin.Close();
+
+                // 2. Repeated launch and close of ScreensaverFull (3x)
+                for (int i = 0; i < 3; i++)
+                {
+                    var saverWin = new PlaybackWindow(photo, PlaybackMode.ScreensaverFull, settings);
+                    saverWin.Show();
+                    Assert.Equal(VideoPlaybackState.Playing, saverWin.CurrentState);
+                    saverWin.Close();
+                }
+
+                // 3. Invalid preview parent HWND fails attachment cleanly without leaving orphaned windows
+                var fakeHost = new FakeWorkerWHost { SucceedWorkerW = false };
+                var previewWin = new PlaybackWindow(photo, PlaybackMode.ScreensaverMiniPreview, settings, fakeHost, previewParentHwnd: new IntPtr(0x123456));
+                previewWin.Show();
+                previewWin.Close();
+            }
+            catch (Exception ex)
+            {
+                threadEx = ex;
+            }
+        });
+
+        Assert.Null(threadEx);
+        Assert.Equal(baselinePlayers, VlcEngineService.ActivePlayerCount);
+    }
+
+    [Fact]
+    public async Task PlaybackWindow_ScreensaverMiniPreview_DetectsHostDestruction_AndClosesCleanly()
+    {
+        string photo = Path.Combine(_tempDir, "preview_host.png");
+        CreateSamplePng(photo, 160, 90);
+        int baselinePlayers = VlcEngineService.ActivePlayerCount;
+        bool previewClosed = false;
+
+        var innerPreviewTask = await SharedWpfDispatcher.Value.InvokeAsync(async () =>
+        {
+            var hostWin = new System.Windows.Window { Width = 240, Height = 160, ShowInTaskbar = false, WindowStyle = System.Windows.WindowStyle.ToolWindow };
+            hostWin.Show();
+            var hostHwnd = new System.Windows.Interop.WindowInteropHelper(hostWin).Handle;
+
+            var previewWin = new PlaybackWindow(photo, PlaybackMode.ScreensaverMiniPreview, new AppSettings(), previewParentHwnd: hostHwnd);
+            previewWin.Closed += (_, _) => previewClosed = true;
+            previewWin.Show();
+
+            await Task.Delay(250);
+            Assert.False(previewClosed);
+
+            hostWin.Close();
+            for (int i = 0; i < 20 && !previewClosed; i++)
+                await Task.Delay(100);
+        });
+        await innerPreviewTask;
+
+        Assert.True(previewClosed);
+        Assert.Equal(baselinePlayers, VlcEngineService.ActivePlayerCount);
+    }
+
+    [Fact]
+    public async Task WallpaperLifecycleCoordinator_ForceShutdownVlc_CompletesBoundedly_WithoutUiDeadlock()
+    {
+        var coordinator = new WallpaperLifecycleCoordinator();
+        WallpaperStopResult? stopRes = null;
+        await (await SharedWpfDispatcher.Value.InvokeAsync(async () =>
+        {
+            stopRes = await coordinator.StopWallpaperAsync(
+                collectWindows: Array.Empty<PlaybackWindow>,
+                clearTrackedWindows: () => { },
+                rotationService: null,
+                preLockCache: null,
+                restorePreviousWallpaper: false,
+                forceShutdownVlc: true);
+        }));
+        Assert.NotNull(stopRes);
+        Assert.True(stopRes!.Success);
+    }
+
+    [Fact]
+    public async Task WallpaperLifecycleCoordinator_StopAndExit_WithActivePlayback_CompletesWithoutDeadlock()
+    {
+        string media = @"C:\wallpaper\4k Red Bull 2026 RB22 Live Wallpaper _ With Download Link 4k _ F1 _ Max Verstappen _ 3840x2160 UHD_2160p.mp4";
+        if (!File.Exists(media))
+        {
+            media = Path.Combine(_tempDir, "active_exit.png");
+            CreateSamplePng(media, 160, 90);
+        }
+
+        int baselinePlayers = VlcEngineService.ActivePlayerCount;
+        var fakeHost = new FakeWorkerWHost { SucceedWorkerW = true };
+        var coordinator = new WallpaperLifecycleCoordinator();
+        WallpaperStopResult? stopRes = null;
+
+        await (await SharedWpfDispatcher.Value.InvokeAsync(async () =>
+        {
+            var pw = new PlaybackWindow(media, PlaybackMode.DesktopWallpaper, new AppSettings(), fakeHost);
+            pw.Show();
+            pw.AttachToDesktop(allowFallbackOverride: false);
+            await Task.Delay(1200);
+
+            stopRes = await coordinator.StopWallpaperAsync(
+                collectWindows: () => new[] { pw },
+                clearTrackedWindows: () => { },
+                rotationService: null,
+                preLockCache: null,
+                restorePreviousWallpaper: false,
+                forceShutdownVlc: true,
+                desktopHost: fakeHost);
+        }));
+
+        Assert.NotNull(stopRes);
+        Assert.True(stopRes!.Success);
+        Assert.True(fakeHost.DetachedCalled);
+        Assert.Equal(baselinePlayers, VlcEngineService.ActivePlayerCount);
+    }
+
+    [Fact]
+    public async Task PlaybackWindow_PauseDuringStartup_And_Resume_TransitionCleanly()
+    {
+        string media = @"C:\wallpaper\4k Red Bull 2026 RB22 Live Wallpaper _ With Download Link 4k _ F1 _ Max Verstappen _ 3840x2160 UHD_2160p.mp4";
+        if (!File.Exists(media))
+        {
+            media = Path.Combine(_tempDir, "pause_startup.png");
+            CreateSamplePng(media, 160, 90);
+        }
+
+        int baselinePlayers = VlcEngineService.ActivePlayerCount;
+        var fakeHost = new FakeWorkerWHost { SucceedWorkerW = true };
+        VideoPlaybackState? pausedState = null;
+
+        await (await SharedWpfDispatcher.Value.InvokeAsync(async () =>
+        {
+            var pw = new PlaybackWindow(media, PlaybackMode.DesktopWallpaper, new AppSettings(), fakeHost);
+            pw.Show();
+            pw.AttachToDesktop(allowFallbackOverride: false);
+
+            // Pause immediately before async LibVLC startup finishes
+            pw.PausePlayback();
+            pausedState = pw.CurrentState;
+            await Task.Delay(800);
+            Assert.Equal(VideoPlaybackState.Paused, pw.CurrentState);
+
+            pw.ResumePlayback();
+            await Task.Delay(300);
+            pw.Close();
+        }));
+
+        for (int i = 0; i < 40 && VlcEngineService.ActivePlayerCount > baselinePlayers; i++)
+            await Task.Delay(50);
+
+        Assert.Equal(VideoPlaybackState.Paused, pausedState);
+        Assert.Equal(baselinePlayers, VlcEngineService.ActivePlayerCount);
+        VlcEngineService.ResetDecoderTelemetry(hwRequested: true, hwAvailable: true);
     }
 
     private static void CreateSamplePng(string path, int width, int height)
