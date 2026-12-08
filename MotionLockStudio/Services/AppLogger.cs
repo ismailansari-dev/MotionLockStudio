@@ -51,6 +51,38 @@ public static class AppLogger
         }
     }
 
+    public static IReadOnlyList<string> GetRecentErrorMessages(int maxCount = 10)
+    {
+        lock (SyncLock)
+        {
+            try
+            {
+                if (!File.Exists(LogFilePath))
+                    return Array.Empty<string>();
+
+                return File.ReadAllLines(LogFilePath, Encoding.UTF8)
+                    .Where(l => l.Contains("[ERROR]", StringComparison.Ordinal))
+                    .TakeLast(Math.Max(1, maxCount))
+                    .Select(RedactPersonalPaths)
+                    .ToList();
+            }
+            catch
+            {
+                return Array.Empty<string>();
+            }
+        }
+    }
+
+    public static string RedactPersonalPaths(string input)
+    {
+        if (string.IsNullOrEmpty(input)) return string.Empty;
+        return System.Text.RegularExpressions.Regex.Replace(
+            input,
+            @"[A-Za-z]:\\Users\\[^\\""'\s]+",
+            @"<USER_PROFILE>",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    }
+
     private static void Write(string level, string category, string message)
     {
         lock (SyncLock)

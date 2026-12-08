@@ -34,6 +34,8 @@ public partial class PlaybackWindow : Window
     private readonly PlaybackMode _mode;
     private readonly IDesktopHostService _desktopHost;
     private readonly IntPtr _previewParentHwnd;
+    private readonly Rect? _targetBounds;
+    private bool _previewAttached;
 
     private AppSettings _settings;
     private DesktopHostMode _activeHostMode = DesktopHostMode.None;
@@ -41,19 +43,69 @@ public partial class PlaybackWindow : Window
     private bool _attached;
     private bool _disposed;
 
+    private readonly object _playerLock = new();
     private MediaPlayer? _mediaPlayer;
     private Media? _currentMedia;
     private bool _isPhoto;
+    private bool _pauseRequestedDuringStartup;
     private int _recoveryAttempts;
+    private int _recoveryInProgress;
     private const int MaxRecoveryAttempts = 2;
+    private readonly MotionLockAdaptiveEngine _adaptiveEngine = new();
+    private DispatcherTimer? _statsTimer;
+    private long _lastDecodedVideo;
+    private long _lastDisplayedPictures;
+    private DateTime _lastStatsSampleUtc;
+    private DateTime _playStartRequestedUtc;
+    private DateTime _playInvokedUtc;
+    private DateTime _recoveryStartedUtc;
+    private readonly List<double> _decodedFpsWindows = new();
+    private readonly List<double> _displayedFpsWindows = new();
 
     private Point _initialMouse;
     private bool _hasInitialMouse;
     private DispatcherTimer? _inputGuard;
+    private DispatcherTimer? _previewHostWatchTimer;
     private DateTime _openedUtc;
 
     public VideoPlaybackState CurrentState { get; private set; } = VideoPlaybackState.Stopped;
+    public PlaybackMode Mode => _mode;
+    public string VideoPath => _videoPath;
     public DesktopHostMode ActiveHostMode => _activeHostMode;
+    public IntPtr DesktopHostHandle => _hostHandle;
+    public AdaptiveEvaluation? LastAdaptiveEvaluation { get; private set; }
+    public IReadOnlyList<string> ActiveMediaOptions { get; private set; } = Array.Empty<string>();
+    public bool IsHardwareDecodeActive => CurrentState == VideoPlaybackState.Playing &&
+                                          VlcEngineService.HardwareDecodeState == HardwareDecodeRuntimeState.Active;
+    public double ObservedFps { get; private set; }
+    public double ObservedDecodedFps { get; private set; }
+    public long ObservedDecodedFrames { get; private set; }
+    public long ObservedDisplayedFrames { get; private set; }
+    public long ObservedDroppedFrames { get; private set; }
+    public double AvgDisplayedFps => _displayedFpsWindows.Count > 0 ? Math.Round(_displayedFpsWindows.Average(), 2) : 0;
+    public double MinDisplayedFps => _displayedFpsWindows.Count > 0 ? Math.Round(_displayedFpsWindows.Min(), 2) : 0;
+    public double MaxDisplayedFps => _displayedFpsWindows.Count > 0 ? Math.Round(_displayedFpsWindows.Max(), 2) : 0;
+    public double AvgDecodedFps => _decodedFpsWindows.Count > 0 ? Math.Round(_decodedFpsWindows.Average(), 2) : 0;
+    public double MinDecodedFps => _decodedFpsWindows.Count > 0 ? Math.Round(_decodedFpsWindows.Min(), 2) : 0;
+    public double MaxDecodedFps => _decodedFpsWindows.Count > 0 ? Math.Round(_decodedFpsWindows.Max(), 2) : 0;
+    public double AvgFrameIntervalMs => AvgDisplayedFps > 0 ? Math.Round(1000.0 / AvgDisplayedFps, 2) : 0;
+    public double P95FrameIntervalMs
+    {
+        get
+        {
+            var intervals = _displayedFpsWindows.Where(f => f > 0).Select(f => 1000.0 / f).OrderBy(v => v).ToList();
+            if (intervals.Count == 0) return 0;
+            int idx = Math.Clamp((int)Math.Ceiling(intervals.Count * 0.95) - 1, 0, intervals.Count - 1);
+            return Math.Round(intervals[idx], 2);
+        }
+    }
+    public double FrameLossPercent => (ObservedDisplayedFrames + ObservedDroppedFrames) > 0
+        ? Math.Round(ObservedDroppedFrames * 100.0 / (ObservedDisplayedFrames + ObservedDroppedFrames), 2)
+        : 0;
+    public long? PlaybackStartupMs { get; private set; }
+    public long? VlcInitMs { get; private set; }
+    public long? FirstFrameLatencyMs { get; private set; }
+    public long? LastRecoveryLatencyMs { get; private set; }
     public uint NaturalWidth { get; private set; }
     public uint NaturalHeight { get; private set; }
     public TimeSpan NaturalDuration { get; private set; }
@@ -66,7 +118,8 @@ public partial class PlaybackWindow : Window
         PlaybackMode mode,
         AppSettings? settings = null,
         IDesktopHostService? desktopHost = null,
-        IntPtr previewParentHwnd = default)
+        IntPtr previewParentHwnd = default,
+        Rect? targetBounds = null)
     {
         InitializeComponent();
         _videoPath = videoPath;
@@ -74,14 +127,29 @@ public partial class PlaybackWindow : Window
         _settings = settings ?? SettingsStore.Load();
         _desktopHost = desktopHost ?? new WorkerWDesktopHostService();
         _previewParentHwnd = previewParentHwnd;
+        _targetBounds = targetBounds;
 
         if (_mode == PlaybackMode.ScreensaverFull)
         {
             ShowActivated = true;
             Focusable = true;
             Topmost = true;
-            WindowState = WindowState.Maximized;
+            if (_targetBounds is { } b && b.Width > 0 && b.Height > 0)
+            {
+                WindowStartupLocation = WindowStartupLocation.Manual;
+                Left = b.Left;
+                Top = b.Top;
+                Width = b.Width;
+                Height = b.Height;
+                WindowState = WindowState.Normal;
+            }
+            else
+            {
+                WindowState = WindowState.Maximized;
+            }
             Cursor = Cursors.None;
+            PlayerView.Cursor = Cursors.None;
+            InputOverlay.Cursor = Cursors.None;
             InputOverlay.Visibility = Visibility.Visible;
             InputOverlay.Focusable = true;
             InputOverlay.MouseMove += OnUserMouseMove;
@@ -92,6 +160,7 @@ public partial class PlaybackWindow : Window
         {
             ShowActivated = false;
             Focusable = false;
+            ShowInTaskbar = false;
         }
 
         Loaded += OnWindowLoaded;
@@ -101,31 +170,103 @@ public partial class PlaybackWindow : Window
         KeyDown += OnUserKeyDown;
     }
 
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        if (_mode == PlaybackMode.ScreensaverMiniPreview && _previewParentHwnd != IntPtr.Zero)
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (!NativeMethods.IsWindow(_previewParentHwnd) || !_desktopHost.AttachToPreviewHost(hwnd, _previewParentHwnd))
+            {
+                AppLogger.Warn("Screensaver", $"Preview parent HWND 0x{_previewParentHwnd.ToInt64():X} is invalid or failed attachment.");
+                Dispatcher.BeginInvoke(Close);
+                return;
+            }
+            _previewAttached = true;
+            HwndSource.FromHwnd(hwnd)?.AddHook(PreviewHwndProc);
+        }
+    }
+
+    private IntPtr PreviewHwndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        const int WM_CLOSE = 0x0010;
+        const int WM_DESTROY = 0x0002;
+        const int WM_NCDESTROY = 0x0082;
+        if ((msg == WM_CLOSE || msg == WM_DESTROY || msg == WM_NCDESTROY) && !_disposed)
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                Close();
+                if (_mode == PlaybackMode.ScreensaverMiniPreview && Application.Current?.MainWindow == this)
+                {
+                    Application.Current.Shutdown(0);
+                }
+            });
+        }
+        return IntPtr.Zero;
+    }
+
+    private void StartPreviewHostWatcher()
+    {
+        if (_mode != PlaybackMode.ScreensaverMiniPreview || _previewParentHwnd == IntPtr.Zero)
+            return;
+
+        _previewHostWatchTimer?.Stop();
+        _previewHostWatchTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+        _previewHostWatchTimer.Tick += (_, _) =>
+        {
+            if (_disposed)
+            {
+                _previewHostWatchTimer?.Stop();
+                return;
+            }
+            if (!NativeMethods.IsWindow(_previewParentHwnd))
+            {
+                _previewHostWatchTimer?.Stop();
+                AppLogger.Info("Screensaver", $"Preview parent HWND 0x{_previewParentHwnd.ToInt64():X} closed; shutting down preview.");
+                Close();
+                if (Application.Current?.MainWindow == this)
+                {
+                    Application.Current.Shutdown(0);
+                }
+            }
+        };
+        _previewHostWatchTimer.Start();
+    }
+
     private void OnWindowLoaded(object sender, RoutedEventArgs e)
     {
         _openedUtc = DateTime.UtcNow;
 
         if (_mode == PlaybackMode.ScreensaverFull)
         {
-            try
+            _hasInitialMouse = false;
+            _inputGuard = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1000) };
+            _inputGuard.Tick += (_, _) =>
             {
-                _initialMouse = PointToScreen(Mouse.GetPosition(this));
-                _hasInitialMouse = true;
-            }
-            catch
-            {
-                _hasInitialMouse = false;
-            }
-
-            _inputGuard = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
-            _inputGuard.Tick += (_, _) => _inputGuard?.Stop();
+                _inputGuard?.Stop();
+                if (NativeMethods.GetCursorPos(out var pt))
+                {
+                    _initialMouse = new Point(pt.X, pt.Y);
+                    _hasInitialMouse = true;
+                }
+            };
             _inputGuard.Start();
+
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero)
+                NativeMethods.SetForegroundWindow(hwnd);
+            Activate();
             Focus();
         }
         else if (_mode == PlaybackMode.ScreensaverMiniPreview && _previewParentHwnd != IntPtr.Zero)
         {
-            var hwnd = new WindowInteropHelper(this).Handle;
-            _desktopHost.AttachToPreviewHost(hwnd, _previewParentHwnd);
+            if (!_previewAttached)
+            {
+                var hwnd = new WindowInteropHelper(this).Handle;
+                _previewAttached = _desktopHost.AttachToPreviewHost(hwnd, _previewParentHwnd);
+            }
+            StartPreviewHostWatcher();
         }
 
         StartMediaPlayback();
@@ -181,33 +322,62 @@ public partial class PlaybackWindow : Window
         try
         {
             ErrorOverlay.Visibility = Visibility.Collapsed;
-            var libVlc = await Task.Run(() => VlcEngineService.GetOrCreate(_settings.HardwareAcceleration));
+            _adaptiveEngine.BeginMedia(validation.NormalizedPath);
+            _recoveryAttempts = 0;
+            Interlocked.Exchange(ref _recoveryInProgress, 0);
+            _playStartRequestedUtc = DateTime.UtcNow;
+
+            var adaptive = _adaptiveEngine.Evaluate(_settings, isPaused: false);
+            LastAdaptiveEvaluation = adaptive;
+            VlcEngineService.ResetDecoderTelemetry(adaptive.UseHardwareDecode, adaptive.HardwareDecodeSupported);
+            ActiveMediaOptions = MotionLockAdaptiveEngine.BuildLibVlcMediaOptions(adaptive);
+            var vlcStartUtc = DateTime.UtcNow;
+            var libVlc = await Task.Run(() => VlcEngineService.GetOrCreate(adaptive.UseHardwareDecode));
             if (_disposed) return;
+            VlcInitMs = Math.Max(0, (long)(DateTime.UtcNow - vlcStartUtc).TotalMilliseconds);
 
-            _mediaPlayer = new MediaPlayer(libVlc);
+            var mp = new MediaPlayer(libVlc);
             VlcEngineService.RegisterActivePlayer();
-            _mediaPlayer.Playing += OnMediaPlaying;
-            _mediaPlayer.EncounteredError += OnMediaError;
-            _mediaPlayer.EndReached += OnMediaEndReached;
+            mp.Playing += OnMediaPlaying;
+            mp.EncounteredError += OnMediaError;
+            mp.EndReached += OnMediaEndReached;
 
-            PlayerView.MediaPlayer = _mediaPlayer;
+            var media = CreateConfiguredMedia(libVlc, validation.NormalizedPath, adaptive);
 
-            _currentMedia = new Media(libVlc, new Uri(validation.NormalizedPath, UriKind.Absolute));
-            if (_mode != PlaybackMode.DesktopWallpaper || _settings.Loop)
+            lock (_playerLock)
             {
-                _currentMedia.AddOption(":input-repeat=65535");
+                if (_disposed)
+                {
+                    mp.Playing -= OnMediaPlaying;
+                    mp.EncounteredError -= OnMediaError;
+                    mp.EndReached -= OnMediaEndReached;
+                    mp.Dispose();
+                    media.Dispose();
+                    VlcEngineService.UnregisterActivePlayer();
+                    return;
+                }
+                _mediaPlayer = mp;
+                _currentMedia = media;
             }
 
+            PlayerView.MediaPlayer = mp;
             ApplySettings(_settings);
 
-            if (!_mediaPlayer.Play(_currentMedia))
+            _playInvokedUtc = DateTime.UtcNow;
+            if (!mp.Play(media))
             {
                 ShowMediaError("LibVLC could not start playback for the selected video.");
                 return;
             }
 
+            StartStatsMonitor();
             SetState(VideoPlaybackState.Playing, $"Playing {validation.FileName}");
-            AppLogger.Info("VideoEngine", $"Started LibVLC playback ({_mode}): {validation.FileName}");
+            if (_pauseRequestedDuringStartup)
+            {
+                _pauseRequestedDuringStartup = false;
+                PausePlayback();
+            }
+            AppLogger.Info("VideoEngine", $"Started LibVLC playback ({_mode}, hw={adaptive.UseHardwareDecode}, cap={adaptive.TargetFpsCap}): {validation.FileName}");
         }
         catch (Exception ex)
         {
@@ -218,13 +388,25 @@ public partial class PlaybackWindow : Window
 
     private void OnMediaPlaying(object? sender, EventArgs e)
     {
-        if (_mediaPlayer is null) return;
+        var mp = _mediaPlayer;
+        if (_disposed || mp is null) return;
         uint w = 0, h = 0;
-        _mediaPlayer.Size(0, ref w, ref h);
-        var duration = _mediaPlayer.Length > 0 ? TimeSpan.FromMilliseconds(_mediaPlayer.Length) : TimeSpan.Zero;
+        mp.Size(0, ref w, ref h);
+        var duration = mp.Length > 0 ? TimeSpan.FromMilliseconds(mp.Length) : TimeSpan.Zero;
+        if (PlaybackStartupMs is null && _playStartRequestedUtc != default)
+        {
+            var nowUtc = DateTime.UtcNow;
+            PlaybackStartupMs = Math.Max(0, (long)(nowUtc - _playStartRequestedUtc).TotalMilliseconds);
+            if (_playInvokedUtc != default)
+            {
+                FirstFrameLatencyMs = Math.Max(0, (long)(nowUtc - _playInvokedUtc).TotalMilliseconds);
+            }
+            AppLogger.Info("VideoEngine", $"Startup breakdown: TotalStartupMs={PlaybackStartupMs}ms, VlcInitMs={VlcInitMs ?? -1}ms, FirstFrameLatencyMs={FirstFrameLatencyMs ?? -1}ms");
+        }
 
         Dispatcher.BeginInvoke(() =>
         {
+            if (_disposed) return;
             NaturalWidth = w;
             NaturalHeight = h;
             NaturalDuration = duration;
@@ -268,19 +450,115 @@ public partial class PlaybackWindow : Window
 
         if (_recoveryAttempts < MaxRecoveryAttempts && _mediaPlayer is not null && _currentMedia is not null)
         {
+            if (Interlocked.CompareExchange(ref _recoveryInProgress, 1, 0) != 0)
+                return;
+
             _recoveryAttempts++;
-            AppLogger.Warn("VideoEngine", $"Attempting playback recovery ({_recoveryAttempts}/{MaxRecoveryAttempts}) for '{Path.GetFileName(_videoPath)}'.");
+            _recoveryStartedUtc = DateTime.UtcNow;
+            var eval = _adaptiveEngine.RecordDecoderFailure(_settings);
+            LastAdaptiveEvaluation = eval;
+            ActiveMediaOptions = MotionLockAdaptiveEngine.BuildLibVlcMediaOptions(eval);
+            AppLogger.Warn("VideoEngine", $"Attempting playback recovery ({_recoveryAttempts}/{MaxRecoveryAttempts}, hw={eval.UseHardwareDecode}) for '{Path.GetFileName(_videoPath)}'.");
             ThreadPool.QueueUserWorkItem(_ =>
             {
-                Thread.Sleep(350);
-                if (_disposed || _mediaPlayer is null || _currentMedia is null) return;
                 try
                 {
-                    _mediaPlayer.Stop();
-                    if (_mediaPlayer.Play(_currentMedia))
-                        Dispatcher.BeginInvoke(() => SetState(VideoPlaybackState.Playing, $"Recovered playback ({Path.GetFileName(_videoPath)})."));
+                    Thread.Sleep(350);
+                    if (_disposed) return;
+
+                    if (!eval.UseHardwareDecode)
+                    {
+                        VlcEngineService.MarkSoftwareFallback("Repeated decoder errors");
+                        MediaPlayer? oldMp;
+                        Media? oldMedia;
+                        lock (_playerLock)
+                        {
+                            oldMp = _mediaPlayer;
+                            oldMedia = _currentMedia;
+                            _mediaPlayer = null;
+                            _currentMedia = null;
+                        }
+
+                        if (oldMp is not null)
+                        {
+                            oldMp.Playing -= OnMediaPlaying;
+                            oldMp.EncounteredError -= OnMediaError;
+                            oldMp.EndReached -= OnMediaEndReached;
+                            Dispatcher.Invoke(() =>
+                            {
+                                if (!_disposed) PlayerView.MediaPlayer = null;
+                            });
+                            try { oldMp.Stop(); } catch { }
+                            try { oldMp.Dispose(); } catch { }
+                            VlcEngineService.UnregisterActivePlayer();
+                        }
+                        try { oldMedia?.Dispose(); } catch { }
+
+                        if (_disposed) return;
+                        var swVlc = VlcEngineService.GetOrCreate(false);
+                        var swMp = new MediaPlayer(swVlc);
+                        VlcEngineService.RegisterActivePlayer();
+                        swMp.Playing += OnMediaPlaying;
+                        swMp.EncounteredError += OnMediaError;
+                        swMp.EndReached += OnMediaEndReached;
+
+                        var swMedia = CreateConfiguredMedia(swVlc, Path.GetFullPath(_videoPath), eval);
+
+                        lock (_playerLock)
+                        {
+                            if (_disposed)
+                            {
+                                swMp.Playing -= OnMediaPlaying;
+                                swMp.EncounteredError -= OnMediaError;
+                                swMp.EndReached -= OnMediaEndReached;
+                                swMp.Dispose();
+                                swMedia.Dispose();
+                                VlcEngineService.UnregisterActivePlayer();
+                                return;
+                            }
+                            _mediaPlayer = swMp;
+                            _currentMedia = swMedia;
+                        }
+
+                        bool started = false;
+                        Dispatcher.Invoke(() =>
+                        {
+                            if (_disposed) return;
+                            PlayerView.MediaPlayer = swMp;
+                            ApplySettings(_settings);
+                            started = swMp.Play(swMedia);
+                        });
+
+                        if (started && !_disposed)
+                        {
+                            LastRecoveryLatencyMs = Math.Max(0, (long)(DateTime.UtcNow - _recoveryStartedUtc).TotalMilliseconds);
+                            var statusMsg = eval.UserNotice is not null
+                                ? $"Recovered playback — {eval.UserNotice}"
+                                : $"Recovered playback ({Path.GetFileName(_videoPath)}).";
+                            Dispatcher.BeginInvoke(() => SetState(VideoPlaybackState.Playing, statusMsg));
+                        }
+                    }
+                    else if (_mediaPlayer is not null && _currentMedia is not null)
+                    {
+                        _mediaPlayer.Stop();
+                        if (_mediaPlayer.Play(_currentMedia))
+                        {
+                            LastRecoveryLatencyMs = Math.Max(0, (long)(DateTime.UtcNow - _recoveryStartedUtc).TotalMilliseconds);
+                            var statusMsg = eval.UserNotice is not null
+                                ? $"Recovered playback — {eval.UserNotice}"
+                                : $"Recovered playback ({Path.GetFileName(_videoPath)}).";
+                            Dispatcher.BeginInvoke(() => SetState(VideoPlaybackState.Playing, statusMsg));
+                        }
+                    }
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    AppLogger.Warn("VideoEngine", $"Playback recovery attempt failed: {ex.Message}");
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _recoveryInProgress, 0);
+                }
             });
             return;
         }
@@ -290,7 +568,7 @@ public partial class PlaybackWindow : Window
             "Verify the file is not corrupted and is readable."));
     }
 
-    public DesktopAttachResult AttachToDesktop()
+    public DesktopAttachResult AttachToDesktop(bool? allowFallbackOverride = null)
     {
         if (_mode != PlaybackMode.DesktopWallpaper)
             return new DesktopAttachResult(false, DesktopHostMode.None, IntPtr.Zero, "Not in desktop wallpaper mode.");
@@ -299,7 +577,7 @@ public partial class PlaybackWindow : Window
             return new DesktopAttachResult(true, _activeHostMode, _hostHandle, "Already attached.");
 
         var hwnd = new WindowInteropHelper(this).Handle;
-        var result = _desktopHost.Attach(hwnd, _settings.AllowDesktopFallback);
+        var result = _desktopHost.Attach(hwnd, allowFallbackOverride ?? _settings.AllowDesktopFallback);
         if (result.Success)
         {
             _attached = true;
@@ -332,7 +610,11 @@ public partial class PlaybackWindow : Window
 
     public void SetMuted(bool muted)
     {
-        _settings.Muted = muted;
+        if (_mode == PlaybackMode.ScreensaverFull)
+            _settings.ScreensaverMuted = muted;
+        else
+            _settings.Muted = muted;
+
         if (_mediaPlayer is null || _disposed) return;
         bool effectiveMute = _mode == PlaybackMode.ScreensaverMiniPreview || muted;
         _mediaPlayer.Mute = effectiveMute;
@@ -344,7 +626,8 @@ public partial class PlaybackWindow : Window
         int clamped = Math.Clamp(volume, 0, 100);
         _settings.DesktopVolume = clamped;
         if (_mediaPlayer is null || _disposed) return;
-        bool effectiveMute = _mode == PlaybackMode.ScreensaverMiniPreview || _settings.Muted;
+        bool modeMuted = _mode == PlaybackMode.ScreensaverFull ? _settings.ScreensaverMuted : _settings.Muted;
+        bool effectiveMute = _mode == PlaybackMode.ScreensaverMiniPreview || modeMuted;
         _mediaPlayer.Mute = effectiveMute;
         _mediaPlayer.Volume = effectiveMute ? 0 : clamped;
     }
@@ -361,7 +644,8 @@ public partial class PlaybackWindow : Window
         }
         if (_mediaPlayer is null) return;
 
-        var mute = _mode == PlaybackMode.ScreensaverMiniPreview || settings.Muted;
+        bool modeMuted = _mode == PlaybackMode.ScreensaverFull ? settings.ScreensaverMuted : settings.Muted;
+        var mute = _mode == PlaybackMode.ScreensaverMiniPreview || modeMuted;
         _mediaPlayer.Mute = mute;
         _mediaPlayer.Volume = mute ? 0 : Math.Clamp(settings.DesktopVolume, 0, 100);
         ApplyVideoScaling();
@@ -421,6 +705,30 @@ public partial class PlaybackWindow : Window
         _mediaPlayer.CropGeometry = layout.LibVlcCropGeometry;
     }
 
+    private long _savedPositionMs;
+
+    public long CurrentPositionMs
+    {
+        get
+        {
+            var mp = _mediaPlayer;
+            if (mp is not null && !_disposed)
+            {
+                long t = mp.Time;
+                if (t >= 0) _savedPositionMs = t;
+            }
+            return _savedPositionMs;
+        }
+    }
+
+    public void SeekToMs(long positionMs)
+    {
+        if (_disposed || _isPhoto || positionMs <= 0) return;
+        _savedPositionMs = positionMs;
+        if (_mediaPlayer is not null)
+            _mediaPlayer.Time = positionMs;
+    }
+
     public void PausePlayback()
     {
         if (_isPhoto)
@@ -428,9 +736,22 @@ public partial class PlaybackWindow : Window
             SetState(VideoPlaybackState.Paused, "Photo wallpaper paused.");
             return;
         }
-        if (_mediaPlayer is null || CurrentState != VideoPlaybackState.Playing) return;
+        if (_disposed) return;
+        if (_mediaPlayer is null)
+        {
+            if (CurrentState == VideoPlaybackState.Stopped)
+            {
+                _pauseRequestedDuringStartup = true;
+                SetState(VideoPlaybackState.Paused, "Playback paused (decoding suspended).");
+            }
+            return;
+        }
+        if (CurrentState != VideoPlaybackState.Playing) return;
+        _savedPositionMs = Math.Max(0, _mediaPlayer.Time);
+        _statsTimer?.Stop();
         _mediaPlayer.SetPause(true);
-        SetState(VideoPlaybackState.Paused, "Playback paused (CPU usage minimized).");
+        LastAdaptiveEvaluation = _adaptiveEngine.Evaluate(_settings, isPaused: true);
+        SetState(VideoPlaybackState.Paused, "Playback paused (decoding suspended).");
     }
 
     public void ResumePlayback()
@@ -440,16 +761,30 @@ public partial class PlaybackWindow : Window
             SetState(VideoPlaybackState.Playing, $"Displaying {Path.GetFileName(_videoPath)}");
             return;
         }
-        if (_mediaPlayer is null || _disposed) return;
+        if (_disposed) return;
+        _pauseRequestedDuringStartup = false;
+        if (_mediaPlayer is null)
+        {
+            if (CurrentState == VideoPlaybackState.Paused)
+                SetState(VideoPlaybackState.Stopped, "Starting playback...");
+            return;
+        }
+        LastAdaptiveEvaluation = _adaptiveEngine.Evaluate(_settings, isPaused: false, ObservedFps, 0, ObservedDroppedFrames);
         if (CurrentState == VideoPlaybackState.Paused)
         {
             _mediaPlayer.SetPause(false);
+            if (_savedPositionMs > 0 && Math.Abs(_mediaPlayer.Time - _savedPositionMs) > 1500)
+                _mediaPlayer.Time = _savedPositionMs;
+            _statsTimer?.Start();
             SetState(VideoPlaybackState.Playing, "Playback resumed.");
         }
         else if (CurrentState == VideoPlaybackState.Stopped && _currentMedia is not null)
         {
             if (_mediaPlayer.Play(_currentMedia))
+            {
+                _statsTimer?.Start();
                 SetState(VideoPlaybackState.Playing, "Playback resumed.");
+            }
         }
     }
 
@@ -514,14 +849,49 @@ public partial class PlaybackWindow : Window
         if (_mode != PlaybackMode.ScreensaverFull || _disposed) return;
 
         const int WM_KEYDOWN = 0x0100;
+        const int WM_SYSKEYDOWN = 0x0104;
+        const int WM_MOUSEMOVE = 0x0200;
+        const int WM_LBUTTONDOWN = 0x0201;
+        const int WM_RBUTTONDOWN = 0x0204;
+        const int WM_MBUTTONDOWN = 0x0207;
         const int VK_ESCAPE = 0x1B;
 
-        if (msg.message == WM_KEYDOWN)
+        if (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN)
         {
             if (msg.wParam.ToInt32() == VK_ESCAPE || _inputGuard?.IsEnabled != true)
             {
                 handled = true;
                 Close();
+            }
+            return;
+        }
+
+        if (msg.message == WM_LBUTTONDOWN || msg.message == WM_RBUTTONDOWN || msg.message == WM_MBUTTONDOWN)
+        {
+            if ((DateTime.UtcNow - _openedUtc).TotalMilliseconds >= 250)
+            {
+                handled = true;
+                Close();
+            }
+            return;
+        }
+
+        if (msg.message == WM_MOUSEMOVE && _inputGuard?.IsEnabled != true)
+        {
+            if (NativeMethods.GetCursorPos(out var pt))
+            {
+                if (!_hasInitialMouse)
+                {
+                    _initialMouse = new Point(pt.X, pt.Y);
+                    _hasInitialMouse = true;
+                    return;
+                }
+
+                if (Math.Abs(pt.X - _initialMouse.X) > 12 || Math.Abs(pt.Y - _initialMouse.Y) > 12)
+                {
+                    handled = true;
+                    Close();
+                }
             }
         }
     }
@@ -545,16 +915,10 @@ public partial class PlaybackWindow : Window
         if (_mode != PlaybackMode.ScreensaverFull || _inputGuard?.IsEnabled == true)
             return;
 
-        Point current;
-        try
-        {
-            current = PointToScreen(e.GetPosition(this));
-        }
-        catch
-        {
+        if (!NativeMethods.GetCursorPos(out var pt))
             return;
-        }
 
+        var current = new Point(pt.X, pt.Y);
         if (!_hasInitialMouse)
         {
             _initialMouse = current;
@@ -591,11 +955,20 @@ public partial class PlaybackWindow : Window
             ComponentDispatcher.ThreadFilterMessage -= OnThreadFilterMessage;
             _inputGuard?.Stop();
             _inputGuard = null;
+            _previewHostWatchTimer?.Stop();
+            _previewHostWatchTimer = null;
+            _statsTimer?.Stop();
+            _statsTimer = null;
 
-            var mp = _mediaPlayer;
-            var media = _currentMedia;
-            _mediaPlayer = null;
-            _currentMedia = null;
+            MediaPlayer? mp;
+            Media? media;
+            lock (_playerLock)
+            {
+                mp = _mediaPlayer;
+                media = _currentMedia;
+                _mediaPlayer = null;
+                _currentMedia = null;
+            }
 
             if (mp is not null)
             {
@@ -620,7 +993,10 @@ public partial class PlaybackWindow : Window
                 _attached = false;
             }
 
+            try { PlayerView.Dispose(); } catch { }
             SetState(VideoPlaybackState.Stopped, "Window closed.");
+            PlaybackStateChanged = null;
+            MetadataLoaded = null;
         }
         catch (Exception ex)
         {
@@ -628,5 +1004,75 @@ public partial class PlaybackWindow : Window
         }
 
         base.OnClosed(e);
+    }
+
+    private Media CreateConfiguredMedia(LibVLC libVlc, string fullPath, AdaptiveEvaluation adaptive)
+    {
+        var media = new Media(libVlc, new Uri(fullPath, UriKind.Absolute));
+        if (_mode != PlaybackMode.DesktopWallpaper || _settings.Loop)
+        {
+            media.AddOption(":input-repeat=65535");
+        }
+        foreach (var opt in MotionLockAdaptiveEngine.BuildLibVlcMediaOptions(adaptive))
+        {
+            media.AddOption(opt);
+        }
+        return media;
+    }
+
+    private void StartStatsMonitor()
+    {
+        _lastDecodedVideo = 0;
+        _lastDisplayedPictures = 0;
+        _decodedFpsWindows.Clear();
+        _displayedFpsWindows.Clear();
+        _lastStatsSampleUtc = DateTime.UtcNow;
+        _statsTimer?.Stop();
+        _statsTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _statsTimer.Tick += (_, _) =>
+        {
+            if (_disposed || _currentMedia is null || CurrentState != VideoPlaybackState.Playing)
+                return;
+
+            try
+            {
+                var stats = _currentMedia.Statistics;
+                var now = DateTime.UtcNow;
+                double dt = (now - _lastStatsSampleUtc).TotalSeconds;
+                long decoded = stats.DecodedVideo;
+                long displayed = stats.DisplayedPictures;
+
+                if (dt > 0.2)
+                {
+                    if (decoded > _lastDecodedVideo)
+                    {
+                        ObservedDecodedFps = (decoded - _lastDecodedVideo) / dt;
+                        _decodedFpsWindows.Add(ObservedDecodedFps);
+                    }
+                    if (displayed > _lastDisplayedPictures)
+                    {
+                        ObservedFps = (displayed - _lastDisplayedPictures) / dt;
+                        _displayedFpsWindows.Add(ObservedFps);
+                    }
+                }
+
+                ObservedDecodedFrames = decoded;
+                ObservedDisplayedFrames = displayed;
+                ObservedDroppedFrames = stats.LostPictures;
+                _lastDecodedVideo = decoded;
+                _lastDisplayedPictures = displayed;
+                _lastStatsSampleUtc = now;
+
+                double avgInterval = ObservedFps > 0 ? 1000.0 / ObservedFps : 0;
+                LastAdaptiveEvaluation = _adaptiveEngine.Evaluate(
+                    _settings,
+                    isPaused: false,
+                    ObservedFps,
+                    avgInterval,
+                    ObservedDroppedFrames);
+            }
+            catch { }
+        };
+        _statsTimer.Start();
     }
 }

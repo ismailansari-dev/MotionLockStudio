@@ -25,6 +25,8 @@ A clean, modern Windows 11 desktop application built with **.NET 10**, **WPF**, 
 - **Static Lock Screen Companion:** Extracts Smart Fill-cropped JPG frames from video timelines, applies via WinRT `LockScreen.SetImageFileAsync` (or exports for Windows Settings), and backs up/restores the previous Lock Screen image.
 - **My Library & First-Run Onboarding:** Central metadata index under `%LOCALAPPDATA%\MotionLockStudio\` with multi-file import, duplicate/unsupported reporting, missing-file refresh, thumbnail caching, search/filtering, and a dismissible first-run guide.
 - **Display Diagnostics & Benchmark:** Reports Session 0, `WinSta0\Default`, DWM composition, GPU adapter, and screen-capture capabilities, with an in-app 720p/1080p/4K benchmark and JSON/CSV export.
+- **Production Diagnostics Engine:** Privacy-preserving local health checks (`PASS` / `WARNING` / `FAIL`) for Windows version/architecture, GPU driver, decoders, monitor topology, Adaptive Engine, and redacted playback errors with JSON/TXT export.
+- **MotionLock Adaptive Engine:** Detects hardware decoding support, manages quality/performance profiles (`Auto`, `Quality`, `Balanced`, `PowerSaver`, `Manual`), suspends decoding when paused, monitors frame pacing, and falls back to software decoding on repeated decoder failures with explicit user notices.
 
 ## Windows 11 Requirements
 
@@ -32,15 +34,15 @@ A clean, modern Windows 11 desktop application built with **.NET 10**, **WPF**, 
 - **Privileges:** Standard user account (per-user install to `%LOCALAPPDATA%\Programs\MotionLockStudio`; no administrator rights required)
 - **Hardware:** DirectX 11/hardware video decode capable GPU recommended for 4K playback
 
-## Installation (v1.0.0)
+## Installation (v1.0.1)
 
 Download the release assets from the GitHub Releases page and verify checksums against `SHA256SUMS.txt`:
 
 1. **Windows Installer (Recommended):**
-   - Run `MotionLockStudio-Setup-1.0.0-win-x64.exe` (per-user install, Start Menu shortcuts, optional Desktop shortcut, and uninstaller).
+   - Run `MotionLockStudio-Setup-1.0.1-win-x64.exe` (per-user install, Start Menu shortcuts, optional Desktop shortcut, and uninstaller).
    - Uninstall anytime via **Windows Settings -> Apps -> Installed apps -> MotionLock Studio** (preserves user library, playlists, settings, and Lock Screen backups in `%LOCALAPPDATA%\MotionLockStudio`).
 2. **Portable x64 ZIP:**
-   - Extract `MotionLockStudio-1.0.0-rc2-win-x64-portable.zip` to any user-writable folder and run `MotionLockStudio.exe`.
+   - Extract `MotionLockStudio-1.0.1-win-x64-portable.zip` to any user-writable folder and run `MotionLockStudio.exe`.
 
 ## Building from Source
 
@@ -58,10 +60,10 @@ dotnet publish .\MotionLockStudio\MotionLockStudio.csproj -c Release -r win-x64 
 
 | Area | Status | Notes |
 | :--- | :--- | :--- |
-| C++ & .NET Release builds + 39 automated unit tests | **Verified** | 0 warnings, 0 errors; 39/39 passing |
-| Packaging, x64-only filtering, SHA-256 manifests | **Verified** | Clean x64 portable ZIP (`rc2`) & Inno Setup 7.1.1 EXE |
-| Physical multi-monitor `WorkerW` & 30 FPS display composition | **Not Verified Here** | Automated checks ran on a single-display (`2880×1800`) isolated desktop (`WinSta0\exebox-*`) |
-| Live installer wizard / upgrade / uninstall runtime run | **Not Verified Here** | Recommended in a clean Windows 11 VM or Sandbox |
+| C++ & .NET Release builds + 60 automated unit tests | **Verified** | 0 warnings, 0 errors; 60/60 passing on `production-hardening` |
+| Packaging, x64-only filtering, SHA-256 manifests | **Verified** | Clean x64 portable ZIP (`1.0.1`) & Inno Setup 7.1.1 EXE (`Test-InstallerValidation.ps1` static checks PASS) |
+| Physical `WinSta0\Default` UIA, `.scr`, 60s benchmark & 600s stability | **Verified** | UIA `18/18` PASS, Screensaver `.scr` `7/7` PASS (`/s`, `/p:HWND`, `/c`), 60s `D3D11VA` (`30.06` FPS, `0%` loss), 600s `0` lost pictures |
+| Physical multi-monitor `WorkerW` composition | **Not Verified Here** | Automated physical checks ran on a single-display (`2880×1800`) Windows 11 Home laptop |
 | Native Windows Lock Screen / PIN-screen continuous video | **Unsupported** | Blocked by Windows 11 platform security boundaries |
 
 - **Code Signing:** Release binaries are currently unsigned; SmartScreen may prompt until signed with a trusted certificate.

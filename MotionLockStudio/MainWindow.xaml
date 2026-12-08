@@ -27,8 +27,18 @@
                     <TextBlock Text="Studio" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" Margin="0,1,0,0"/>
                 </StackPanel>
 
-                <!-- Bottom Minimal Benchmark & Settings Nav -->
+                <!-- Bottom Minimal Benchmark, Diagnostics & Settings Nav -->
                 <StackPanel DockPanel.Dock="Bottom">
+                    <RadioButton x:Name="NavDiagnostics"
+                                 AutomationProperties.Name="Diagnostics"
+                                 Style="{StaticResource NavButton}"
+                                 Checked="Nav_Checked"
+                                 Tag="Diagnostics">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE9F9;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                            <TextBlock Text="Diagnostics" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </RadioButton>
                     <RadioButton x:Name="NavBenchmark"
                                  AutomationProperties.Name="Benchmark"
                                  Style="{StaticResource NavButton}"
@@ -49,6 +59,12 @@
                             <TextBlock Text="Settings" VerticalAlignment="Center"/>
                         </StackPanel>
                     </RadioButton>
+                    <Button x:Name="ExitAppBtn"
+                            Content="Exit MotionLock Studio"
+                            Style="{StaticResource SecondaryButton}"
+                            Click="ExitApplication_Click"
+                            Margin="0,14,0,0"
+                            ToolTip="Stop all wallpaper playback, detach WorkerW, and exit completely"/>
                 </StackPanel>
 
                 <!-- 5 Main Sections -->
@@ -389,9 +405,10 @@
 
                                     <WrapPanel Margin="0,14,0,0">
                                         <Button x:Name="SetDesktopBtn" Content="Set as Desktop Wallpaper" Style="{StaticResource PrimaryButton}" Click="SetDesktopWallpaper_Click" Margin="0,0,8,8"/>
-                                        <Button x:Name="DesktopPauseBtn" Content="Pause" Style="{StaticResource SecondaryButton}" Click="PauseResumeDesktop_Click" IsEnabled="False" Margin="0,0,8,8"/>
-                                        <Button x:Name="DesktopStopBtn" Content="Stop Wallpaper" Style="{StaticResource SecondaryButton}" Click="StopDesktopWallpaper_Click" IsEnabled="False" Margin="0,0,8,8"/>
-                                        <Button Content="Restore Normal Desktop" Style="{StaticResource SecondaryButton}" Click="RestoreDesktop_Click" Margin="0,0,0,8"/>
+                                        <Button x:Name="DesktopPauseBtn" Content="Pause" Style="{StaticResource SecondaryButton}" Click="PauseResumeDesktop_Click" IsEnabled="False" Margin="0,0,8,8" ToolTip="Pause playback temporarily (keeps desktop attached)"/>
+                                        <Button x:Name="DesktopStopBtn" Content="Stop Wallpaper" Style="{StaticResource SecondaryButton}" Click="StopDesktopWallpaper_Click" IsEnabled="False" Margin="0,0,8,8" ToolTip="Stop rotation, close wallpaper renderer, and detach WorkerW"/>
+                                        <Button x:Name="RestorePreviousWallpaperBtn" Content="Restore Previous Wallpaper" Style="{StaticResource SecondaryButton}" Click="RestoreDesktop_Click" Margin="0,0,8,8" ToolTip="Stop wallpaper and restore the previous Windows wallpaper"/>
+                                        <Button x:Name="EmergencyStopBtn" Content="Emergency Stop / Recovery" Style="{StaticResource SecondaryButton}" Click="EmergencyStop_Click" Margin="0,0,0,8" ToolTip="Force-close all renderers, shut down VLC engine, and restore desktop"/>
                                     </WrapPanel>
 
                                     <Grid Margin="0,8,0,0">
@@ -605,12 +622,18 @@
                                     </Border>
 
                                     <WrapPanel Margin="0,14,0,0">
-                                        <Button Content="Set as Screensaver" Style="{StaticResource PrimaryButton}" Click="SetScreensaver_Click" Margin="0,0,8,8"/>
-                                        <Button Content="Test Screensaver" Style="{StaticResource SecondaryButton}" Click="TestScreensaver_Click" Margin="0,0,8,8"/>
-                                        <Button Content="Windows Idle &amp; Sign-In Settings" Style="{StaticResource SecondaryButton}" Click="OpenScreenSaverSettings_Click" Margin="0,0,0,8"/>
+                                        <Button x:Name="SetScreensaverBtn" Content="Set as Screensaver" Style="{StaticResource PrimaryButton}" Click="SetScreensaver_Click" Margin="0,0,8,8"/>
+                                        <Button x:Name="TestScreensaverBtn" Content="Test Screensaver" Style="{StaticResource SecondaryButton}" Click="TestScreensaver_Click" Margin="0,0,8,8"/>
+                                        <Button x:Name="OpenScreenSaverSettingsBtn" Content="Windows Idle &amp; Sign-In Settings" Style="{StaticResource SecondaryButton}" Click="OpenScreenSaverSettings_Click" Margin="0,0,0,8"/>
                                     </WrapPanel>
+                                    <TextBlock x:Name="SaverRegistrationStatusText"
+                                               Text=""
+                                               FontSize="12"
+                                               Foreground="{DynamicResource TextSecondaryBrush}"
+                                               TextWrapping="Wrap"
+                                               Margin="0,6,0,0"/>
                                     <TextBlock Text="Enable 'On resume, display logon screen' in Windows Screen Saver Settings to lock with your native PIN."
-                                               FontSize="12" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                                               FontSize="12" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,4,0,0"/>
                                 </StackPanel>
                             </Border>
 
@@ -788,6 +811,48 @@
                         </Border>
                     </StackPanel>
 
+                    <!-- 8. PRODUCTION DIAGNOSTICS -->
+                    <StackPanel x:Name="ViewDiagnostics" Visibility="Collapsed">
+                        <TextBlock Text="Production Diagnostics" FontSize="24" FontWeight="SemiBold"/>
+                        <TextBlock Text="Privacy-preserving local inspection of OS, GPU, decoders, monitors, and Adaptive Engine (no telemetry upload or personal paths)."
+                                   Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,20" TextWrapping="Wrap"/>
+
+                        <Border Style="{StaticResource StudioCard}" Margin="0,0,0,16">
+                            <StackPanel>
+                                <WrapPanel Margin="0,0,0,10">
+                                    <Button x:Name="RunDiagnosticsBtn" Content="Run Diagnostics" Style="{StaticResource PrimaryButton}" Click="RunDiagnostics_Click" Margin="0,0,8,0"/>
+                                    <Button x:Name="ExportDiagJsonBtn" Content="Export JSON" Style="{StaticResource SecondaryButton}" Click="ExportDiagJson_Click" IsEnabled="False" Margin="0,0,8,0"/>
+                                    <Button x:Name="ExportDiagTxtBtn" Content="Export TXT" Style="{StaticResource SecondaryButton}" Click="ExportDiagTxt_Click" IsEnabled="False" Margin="0,0,8,0"/>
+                                    <Button x:Name="OpenDiagFolderBtn" Content="Inspect Reports Folder" Style="{StaticResource SecondaryButton}" Click="OpenDiagFolder_Click"/>
+                                </WrapPanel>
+                                <TextBlock x:Name="DiagProgressText" Text="Click 'Run Diagnostics' to inspect system and playback health." FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                <TextBlock x:Name="DiagOverallText" Text="" FontSize="14" FontWeight="SemiBold" Margin="0,6,0,0"/>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource StudioCard}">
+                            <ListBox x:Name="DiagChecksList" Background="Transparent" BorderThickness="0" MaxHeight="340">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Background="{DynamicResource BgSurfaceBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,0,0,6">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="78"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="{Binding Status}" FontWeight="Bold" FontSize="12" VerticalAlignment="Top"/>
+                                                <StackPanel Grid.Column="1">
+                                                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="13"/>
+                                                    <TextBlock Text="{Binding Detail}" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                                </StackPanel>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </Border>
+                    </StackPanel>
+
                     <!-- 6. MINIMAL SETTINGS -->
                     <StackPanel x:Name="ViewSettings" Visibility="Collapsed">
                         <TextBlock Text="Settings" FontSize="24" FontWeight="SemiBold"/>
@@ -824,6 +889,21 @@
 
                                 <CheckBox x:Name="StartWithWindowsCheck" Content="Startup with Windows" Margin="0,4,0,10" Checked="StartWithWindows_Changed" Unchecked="StartWithWindows_Changed"/>
                                 <CheckBox x:Name="HardwareAccelCheck" Content="Use hardware-accelerated video decoding (LibVLC)" Margin="0,0,0,10" Checked="HardwareAccel_Changed" Unchecked="HardwareAccel_Changed"/>
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="200"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="MotionLock Adaptive Engine" VerticalAlignment="Center" FontSize="13"/>
+                                    <ComboBox Grid.Column="1" x:Name="AdaptiveProfileCombo" Width="180" HorizontalAlignment="Left" Foreground="#111111" SelectionChanged="AdaptiveProfileCombo_SelectionChanged">
+                                        <ComboBoxItem Content="Auto (Adaptive)" Tag="Auto"/>
+                                        <ComboBoxItem Content="Quality (60 FPS Cap)" Tag="Quality"/>
+                                        <ComboBoxItem Content="Balanced (30 FPS Cap)" Tag="Balanced"/>
+                                        <ComboBoxItem Content="Power Saver (24 FPS)" Tag="PowerSaver"/>
+                                        <ComboBoxItem Content="Manual Override" Tag="Manual"/>
+                                    </ComboBox>
+                                </Grid>
+                                <TextBlock x:Name="AdaptiveStatusText" Text="" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,10" TextWrapping="Wrap"/>
                                 <CheckBox x:Name="AllowFallbackCheck" Content="Allow safe fallback backdrop if Explorer WorkerW is unavailable" Margin="0,0,0,14" Checked="AllowFallback_Changed" Unchecked="AllowFallback_Changed"/>
                                 <Button Content="Show First-Run Guide" Style="{StaticResource SecondaryButton}" Click="ShowOnboarding_Click" HorizontalAlignment="Left" Margin="0,0,0,16"/>
 

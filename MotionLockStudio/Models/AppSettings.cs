@@ -11,6 +11,8 @@ public sealed class AppSettings
     public bool AllowDesktopFallback { get; set; } = true;
     public string VideoStretchMode { get; set; } = "SmartFill";
     public bool HardwareAcceleration { get; set; } = true;
+    public string AdaptiveProfile { get; set; } = "Auto"; // Auto, Quality, Balanced, PowerSaver, Manual
+    public bool AdaptiveManualOverride { get; set; } = false;
     public bool HasCompletedOnboarding { get; set; } = false;
 
     // Minimal UI & Companion Settings
@@ -20,6 +22,7 @@ public sealed class AppSettings
     public List<MonitorWallpaperConfig> MonitorConfigs { get; set; } = new();
     public string? LockScreenImagePath { get; set; }
     public string? ScreensaverMediaPath { get; set; }
+    public bool ScreensaverMuted { get; set; } = true;
 
     // Rotation Settings
     public bool RotationEnabled { get; set; } = false;
@@ -41,4 +44,5 @@ public sealed class AppSettings
     public int ExperimentalLockCrashCount { get; set; } = 0;
     public string? ExperimentalLockLastOsBuild { get; set; }
     public string? ExperimentalLockLastFailure { get; set; }
+    public bool SyncLockScreenOnSessionLock { get; set; } = true;
 }

@@ -16,7 +16,7 @@ public sealed class SingleInstanceService : IDisposable
     private CancellationTokenSource? _cts;
     private bool _ownsMutex;
 
-    public bool TryAcquirePrimary(Action onActivateRequested)
+    public bool TryAcquirePrimary(Action onActivateRequested, Action? onStopAndExitRequested = null)
     {
         _mutex = new Mutex(initiallyOwned: true, MutexName, out bool createdNew);
         _ownsMutex = createdNew;
@@ -29,27 +29,32 @@ public sealed class SingleInstanceService : IDisposable
         }
 
         _cts = new CancellationTokenSource();
-        _ = Task.Run(() => ListenForActivationAsync(onActivateRequested, _cts.Token));
+        _ = Task.Run(() => ListenForActivationAsync(onActivateRequested, onStopAndExitRequested, _cts.Token));
         return true;
     }
 
-    public static void SignalExistingInstance()
+    public static bool SignalExistingInstance(string command = "ACTIVATE")
     {
         try
         {
             using var client = new NamedPipeClientStream(".", PipeName, PipeDirection.Out);
             client.Connect(timeout: 1500);
             using var writer = new StreamWriter(client);
-            writer.WriteLine("ACTIVATE");
+            writer.WriteLine(command);
             writer.Flush();
+            return true;
         }
         catch (Exception ex)
         {
-            AppLogger.Warn("SingleInstance", $"Could not signal existing instance: {ex.Message}");
+            AppLogger.Warn("SingleInstance", $"Could not signal existing instance ({command}): {ex.Message}");
+            return false;
         }
     }
 
-    private static async Task ListenForActivationAsync(Action onActivateRequested, CancellationToken token)
+    private static async Task ListenForActivationAsync(
+        Action onActivateRequested,
+        Action? onStopAndExitRequested,
+        CancellationToken token)
     {
         while (!token.IsCancellationRequested)
         {
@@ -68,6 +73,10 @@ public sealed class SingleInstanceService : IDisposable
                 if (string.Equals(cmd, "ACTIVATE", StringComparison.Ordinal))
                 {
                     onActivateRequested();
+                }
+                else if (string.Equals(cmd, "STOP_AND_EXIT", StringComparison.Ordinal))
+                {
+                    onStopAndExitRequested?.Invoke();
                 }
             }
             catch (OperationCanceledException)

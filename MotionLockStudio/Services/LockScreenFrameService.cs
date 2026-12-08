@@ -258,4 +258,105 @@ public static class LockScreenFrameService
 
         return (converted.PixelWidth, converted.PixelHeight);
     }
+
+    /// <summary>
+    /// Extracts a single frame near <paramref name="positionMs"/> using the native Media Foundation decoder
+    /// and a bounded <see cref="Experimental.LockScreenFrameRingBuffer"/>, saving an optimized Smart Fill JPEG.
+    /// Falls back to LibVLC frame extraction only if Media Foundation cannot open the codec.
+    /// </summary>
+    public static async Task<bool> ExtractFrameWithMediaFoundationAsync(
+        string videoPath,
+        long positionMs,
+        int targetDisplayWidth,
+        int targetDisplayHeight,
+        string outputJpgPath,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(videoPath) || !File.Exists(videoPath))
+            return false;
+
+        if (MediaLibraryService.IsPhotoFile(videoPath))
+        {
+            var dir = Path.GetDirectoryName(outputJpgPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.Copy(videoPath, outputJpgPath, overwrite: true);
+            return File.Exists(outputJpgPath);
+        }
+
+        bool mfExtracted = await Task.Run(() =>
+        {
+            ct.ThrowIfCancellationRequested();
+            using var source = new Experimental.NativeMediaFoundationFrameSource();
+            using var cancelReg = ct.Register(() => source.Cancel());
+            if (!source.Open(videoPath, Experimental.LockScreenRenderProfile.Profile1080p, hardwareDecode: true, out _))
+                return false;
+
+            using var ring = new Experimental.LockScreenFrameRingBuffer(source.TargetWidth, source.TargetHeight);
+            long targetTs = Math.Max(0, positionMs);
+            int maxFramesToScan = targetTs > 0 ? 90 : 2;
+            bool gotFrame = false;
+
+            for (int i = 0; i < maxFramesToScan && !ct.IsCancellationRequested; i++)
+            {
+                var slot = ring.AcquireWriteSlot();
+                if (!source.TryReadNextFrame(slot, out bool eos) || eos)
+                    break;
+
+                ring.CommitWriteSlot();
+                gotFrame = true;
+
+                if (source.LastTimestampMs >= targetTs)
+                    break;
+            }
+
+            if (!gotFrame || ct.IsCancellationRequested)
+                return false;
+
+            if (ring.TryBeginReadLatest(out var frameSpan, out _))
+            {
+                try
+                {
+                    var pixels = frameSpan.ToArray();
+                    CropAndSaveBgraFrame(
+                        pixels,
+                        ring.Width,
+                        ring.Height,
+                        targetDisplayWidth,
+                        targetDisplayHeight,
+                        outputJpgPath);
+                    return File.Exists(outputJpgPath);
+                }
+                finally
+                {
+                    ring.EndReadLatest();
+                }
+            }
+
+            return false;
+        }, ct);
+
+        if (mfExtracted || ct.IsCancellationRequested)
+            return mfExtracted;
+
+        try
+        {
+            var info = await ExtractFrameAsync(
+                videoPath,
+                TimeSpan.FromMilliseconds(Math.Max(0, positionMs)),
+                targetDisplayWidth,
+                targetDisplayHeight,
+                outputJpgPath,
+                ct);
+            return File.Exists(info.FilePath);
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("ChimeraFrame", $"Fallback frame extraction failed: {ex.Message}");
+            return false;
+        }
+    }
 }
