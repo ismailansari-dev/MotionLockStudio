@@ -60,10 +60,10 @@ dotnet publish .\MotionLockStudio\MotionLockStudio.csproj -c Release -r win-x64 
 
 | Area | Status | Notes |
 | :--- | :--- | :--- |
-| C++ & .NET Release builds + 60 automated unit tests | **Verified** | 0 warnings, 0 errors; 60/60 passing on `production-hardening` |
-| Packaging, x64-only filtering, SHA-256 manifests | **Verified** | Clean x64 portable ZIP (`1.0.1`) & Inno Setup 7.1.1 EXE (`Test-InstallerValidation.ps1` static checks PASS) |
-| Physical `WinSta0\Default` UIA, `.scr`, 60s benchmark & 600s stability | **Verified** | UIA `18/18` PASS, Screensaver `.scr` `7/7` PASS (`/s`, `/p:HWND`, `/c`), 60s `D3D11VA` (`30.06` FPS, `0%` loss), 600s `0` lost pictures |
-| Physical multi-monitor `WorkerW` composition | **Not Verified Here** | Automated physical checks ran on a single-display (`2880×1800`) Windows 11 Home laptop |
+| C++ & .NET Release builds + 64 automated unit tests | **Verified** | 0 warnings, 0 errors; 64/64 passing on `production-hardening` |
+| Packaging, x64-only filtering, SHA-256 manifests | **Verified** | Clean x64 portable ZIP (`1.0.1`) & Inno Setup 7.1.1 EXE (`0` PDB, `0` x86/ARM64, `LICENSE` + `THIRD_PARTY_NOTICES.md` included) |
+| Physical `WinSta0\Default` UIA, `.scr`, 60s benchmark & 600s stability | **Verified** | Windows 11 Home Single Language 26H2 (`2880×1800`, Intel Arc 130T): UIA `18/18` PASS, Screensaver `.scr` `7/7` PASS (`/s`, `/p:HWND`, `/c`), 60s `D3D11VA` (`30.06` FPS, `0%` loss), 600s `0` lost pictures |
+| Physical multi-monitor `WorkerW` composition & Windows 11 Pro | **Not Verified Here** | Only 1 physical display on Windows 11 Home Single Language here (virtual 3-monitor topology unit-tested) |
 | Native Windows Lock Screen / PIN-screen continuous video | **Unsupported** | Blocked by Windows 11 platform security boundaries |
 
 - **Code Signing:** Release binaries are currently unsigned; SmartScreen may prompt until signed with a trusted certificate.

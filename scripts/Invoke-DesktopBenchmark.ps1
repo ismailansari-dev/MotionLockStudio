@@ -133,11 +133,30 @@ if ($proc.ExitCode -eq 3 -or ($vlcMetrics -and $vlcMetrics.VerificationStatus -e
     exit 3
 }
 
-$avgWs = if ($samples.Count -gt 0) { [math]::Round(($samples | Measure-Object -Property WorkingSetMb -Average).Average, 2) } else { $null }
-$maxWs = if ($samples.Count -gt 0) { [math]::Round(($samples | Measure-Object -Property WorkingSetMb -Maximum).Maximum, 2) } else { $null }
-$cpuDelta = if ($samples.Count -ge 2) { [math]::Round($samples[-1].CpuSeconds - $samples[0].CpuSeconds, 3) } else { $null }
-$handleStart = if ($samples.Count -gt 0) { $samples[0].Handles } else { $null }
-$handleEnd = if ($samples.Count -gt 0) { $samples[-1].Handles } else { $null }
+$avgWs = if ($samples.Count -gt 0) { [math]::Round(($samples | Measure-Object -Property WorkingSetMb -Average).Average, 2) } elseif ($vlcMetrics -and $null -ne $vlcMetrics.ProcessWorkingSetMb) { $vlcMetrics.ProcessWorkingSetMb } else { $null }
+$maxWs = if ($samples.Count -gt 0) { [math]::Round(($samples | Measure-Object -Property WorkingSetMb -Maximum).Maximum, 2) } elseif ($vlcMetrics -and $null -ne $vlcMetrics.ProcessWorkingSetMb) { $vlcMetrics.ProcessWorkingSetMb } else { $null }
+$cpuDelta = if ($samples.Count -ge 2) { [math]::Round($samples[-1].CpuSeconds - $samples[0].CpuSeconds, 3) } elseif ($vlcMetrics -and $null -ne $vlcMetrics.ProcessCpuSeconds) { $vlcMetrics.ProcessCpuSeconds } else { $null }
+
+$handleStatus = "NotAvailable"
+$handleStart = $null
+$handleEnd = $null
+$handleDelta = $null
+if ($samples.Count -ge 2) {
+    $handleStart = $samples[0].Handles
+    $handleEnd = $samples[-1].Handles
+    $handleDelta = $handleEnd - $handleStart
+    $handleStatus = "Measured"
+} elseif ($vlcMetrics -and $null -ne $vlcMetrics.ProcessHandleCountStart -and $null -ne $vlcMetrics.ProcessHandleCountEnd) {
+    $handleStart = $vlcMetrics.ProcessHandleCountStart
+    $handleEnd = $vlcMetrics.ProcessHandleCountEnd
+    $handleDelta = $vlcMetrics.ProcessHandleDelta
+    $handleStatus = "Measured"
+} elseif ($samples.Count -eq 1) {
+    $handleStart = $samples[0].Handles
+    $handleStatus = "ProcessExitedBeforeSample"
+} else {
+    $handleStatus = "ProcessExitedBeforeSample"
+}
 $avgGpu = $null
 $gpuVals = $samples | Where-Object { $null -ne $_.GpuUtilPct } | Select-Object -ExpandProperty GpuUtilPct
 if ($gpuVals) {
@@ -181,9 +200,10 @@ $summary = [pscustomobject]@{
     AvgWorkingSetMb           = $avgWs
     MaxWorkingSetMb           = $maxWs
     CpuSecondsDelta           = $cpuDelta
+    HandleCountStatus         = $handleStatus
     HandleCountStart          = $handleStart
     HandleCountEnd            = $handleEnd
-    HandleDelta               = if ($null -ne $handleStart -and $null -ne $handleEnd) { $handleEnd - $handleStart } else { $null }
+    HandleDelta               = $handleDelta
     GpuCountersAvailable      = $gpuAvailable
     AvgGpuEngineUtilPct       = if ($null -ne $avgGpu) { $avgGpu } else { "Unavailable" }
     SampleCount               = $samples.Count

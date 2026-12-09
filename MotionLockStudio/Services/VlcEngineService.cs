@@ -33,6 +33,7 @@ public static class VlcEngineService
     public static HardwareDecodeRuntimeState HardwareDecodeState => _hwRuntimeState;
     public static string SelectedDecoderName => _selectedDecoderName;
     public static string SelectedVoutName => _selectedVoutName;
+    public static long LastInitDurationMs { get; private set; }
 
     public static IReadOnlyList<string> GetRecentDecoderLogs()
     {
@@ -79,6 +80,7 @@ public static class VlcEngineService
     {
         lock (SyncLock)
         {
+            var swInit = System.Diagnostics.Stopwatch.StartNew();
             if (!_initialized)
             {
                 var x64Dir = Path.Combine(AppContext.BaseDirectory, "libvlc", "win-x64");
@@ -90,7 +92,10 @@ public static class VlcEngineService
             }
 
             if (_instance is not null && _currentHwAccel == hardwareAcceleration)
+            {
+                swInit.Stop();
                 return _instance;
+            }
 
             if (_instance is not null && Volatile.Read(ref _activePlayers) == 0)
             {
@@ -99,11 +104,13 @@ public static class VlcEngineService
             }
             else if (_instance is not null)
             {
+                swInit.Stop();
                 return _instance;
             }
 
             var args = new List<string>
             {
+                "--ignore-config",
                 "--no-osd",
                 "--no-snapshot-preview",
                 "--no-video-title-show",
@@ -125,7 +132,9 @@ public static class VlcEngineService
             _instance = new LibVLC(args.ToArray());
             _instance.Log += OnLibVlcLog;
             _currentHwAccel = hardwareAcceleration;
-            AppLogger.Info("VlcEngine", $"Initialized LibVLC (hwAccel={hardwareAcceleration}).");
+            swInit.Stop();
+            LastInitDurationMs = swInit.ElapsedMilliseconds;
+            AppLogger.Info("VlcEngine", $"Initialized LibVLC (hwAccel={hardwareAcceleration}) in {LastInitDurationMs} ms.");
             return _instance;
         }
     }

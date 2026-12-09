@@ -2000,6 +2000,88 @@ public class CoreServiceTests : IDisposable
         VlcEngineService.ResetDecoderTelemetry(hwRequested: true, hwAvailable: true);
     }
 
+    [Fact]
+    public void MonitorManagerService_VirtualMultiMonitor_MixedResolutions_NormalizeAndOrder()
+    {
+        var raw = new List<(string Device, int X, int Y, int W, int H, bool Primary)>
+        {
+            (@"\\.\DISPLAY2", -1920, 0, 1920, 1080, false),
+            (@"\\.\DISPLAY1", 0, 0, 2880, 1800, true),
+            (@"\\.\DISPLAY3", 2880, 0, 3840, 2160, false)
+        };
+
+        var ordered = MonitorManagerService.NormalizeAndOrder(raw);
+        Assert.Equal(3, ordered.Count);
+        Assert.True(ordered[0].IsPrimary);
+        Assert.Equal(1, ordered[0].Index);
+        Assert.Equal(-1920, ordered[1].X);
+        Assert.Equal(3840, ordered[2].Width);
+    }
+
+    [Fact]
+    public async Task WallpaperLifecycleCoordinator_EmergencyStopDuringStartup_CancelsAndCleansAll()
+    {
+        var coordinator = new WallpaperLifecycleCoordinator();
+        var ct = coordinator.BeginStartOperation();
+        Assert.False(ct.IsCancellationRequested);
+
+        var fakeHost = new FakeWorkerWHost { SucceedWorkerW = true };
+        WallpaperStopResult? res = null;
+        await (await SharedWpfDispatcher.Value.InvokeAsync(async () =>
+        {
+            res = await coordinator.StopWallpaperAsync(
+                collectWindows: Array.Empty<PlaybackWindow>,
+                clearTrackedWindows: () => { },
+                rotationService: null,
+                preLockCache: null,
+                restorePreviousWallpaper: false,
+                forceShutdownVlc: false,
+                desktopHost: fakeHost);
+        }));
+
+        Assert.True(ct.IsCancellationRequested);
+        Assert.NotNull(res);
+        Assert.True(res!.Success);
+        Assert.Equal(WallpaperLifecycleState.Idle, coordinator.State);
+    }
+
+    [Fact]
+    public void AdaptiveEngine_AllFiveProfiles_AffectPolicyAndFpsCapsDeterministically()
+    {
+        var profiles = new[] { "Auto", "Quality", "Balanced", "PowerSaver", "Manual" };
+        var caps = new Dictionary<string, int>();
+        foreach (var profile in profiles)
+        {
+            var engine = new MotionLockAdaptiveEngine();
+            var settings = new AppSettings { AdaptiveProfile = profile, HardwareAcceleration = true };
+            var eval = engine.Evaluate(settings, isPaused: false);
+            caps[profile] = eval.TargetFpsCap;
+            Assert.True(eval.TargetFpsCap > 0);
+        }
+
+        Assert.True(caps["Quality"] >= caps["Balanced"]);
+        Assert.True(caps["Balanced"] >= caps["PowerSaver"]);
+
+        // Verify repeated decoder errors trigger software decode fallback
+        var errEngine = new MotionLockAdaptiveEngine();
+        var cfg = new AppSettings { AdaptiveProfile = "Auto", HardwareAcceleration = true };
+        AdaptiveEvaluation lastEval = errEngine.Evaluate(cfg, isPaused: false);
+        for (int i = 0; i < 4; i++)
+            lastEval = errEngine.RecordDecoderFailure(cfg);
+        Assert.False(lastEval.UseHardwareDecode);
+    }
+
+    [Fact]
+    public void VlcEngineService_SingletonWarmCall_PreservesInstanceAndRecordsInitMs()
+    {
+        var first = VlcEngineService.GetOrCreate(hardwareAcceleration: true);
+        long firstInitMs = VlcEngineService.LastInitDurationMs;
+        var second = VlcEngineService.GetOrCreate(hardwareAcceleration: true);
+        Assert.Same(first, second);
+        Assert.True(firstInitMs >= 0);
+        VlcEngineService.ResetDecoderTelemetry(hwRequested: true, hwAvailable: true);
+    }
+
     private static void CreateSamplePng(string path, int width, int height)
     {
         var bmp = System.Windows.Media.Imaging.BitmapSource.Create(

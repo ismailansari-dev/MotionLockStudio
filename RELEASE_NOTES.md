@@ -2,19 +2,33 @@
 
 ## v1.0.1 (Production Hardening — `production-hardening` branch)
 
-### Physical `WinSta0\Default` Release Validation Summary
+### Key Improvements in `v1.0.1`
+- **Portable ZIP & Installer Packaging Hardening (`Build-Installer.ps1`, `MotionLockStudio.iss`):**
+  - Enforced strict x64-only portable staging excluding `libvlc\win-x86\*`, `libvlc\win-arm64\*`, and `*.pdb`, reducing portable archive size to ~114 MB and bundling `LICENSE`, `THIRD_PARTY_NOTICES.md`, `README.md`, and `INSTALL.md` with byte-identical `MotionLockStudio.exe` / `MotionLockStudio.scr`.
+- **Lifecycle, Shutdown & Pause/Resume Fixes (`WallpaperLifecycleCoordinator.cs`, `MainWindow.xaml.cs`, `PlaybackWindow.xaml.cs`):**
+  - Eliminated UI-thread `libvlc_media_player_stop()` deadlocks during active playback shutdown and Explorer restart recovery (`TaskbarCreated`).
+  - Fixed Pause/Resume startup race while LibVLC is initializing.
+- **Windows Screensaver (`.scr`) Registration & Lifecycle (`WindowsScreensaverService.cs`, `PlaybackWindow.xaml.cs`):**
+  - Implemented per-user `HKCU\Control Panel\Desktop\SCRNSAVE.EXE` registration without altering `ScreenSaverIsSecure`, `/p:<HWND>` preview host watcher (`IsWindow` + `WM_NCDESTROY`), multi-monitor `/s` window coordination, and default screensaver mute.
+- **Performance & Telemetry (`VlcEngineService.cs`, `App.xaml.cs`, `Invoke-DesktopBenchmark.ps1`):**
+  - Added `--ignore-config`, `LastInitDurationMs` timing, async background pre-warm (`325–690 ms` warm playback startup vs ~`19.3 s` cold 433-DLL scan without `plugins.dat`), in-process handle capture, and explicit `HandleCountStatus`.
+
+### Physical `WinSta0\Default` Validation Summary
+- **Environment:** Windows 11 Home Single Language (`26H2`, `Build 26300.10075`), Intel Core Ultra 5 225H, Intel Arc 130T GPU (8 GB), single display (`2880×1800`).
 - **UI Automation Suite (`Invoke-PhysicalUiaQa.ps1`):** `18/18 PASS` (Diagnostics, 3× 4K AV1 `WorkerW` Apply/Pause/Resume/Stop, Restore Previous Wallpaper, Emergency Stop, Explorer restart recovery, ExitWhileActive `Exited=True, RemainingProcesses=0`).
 - **Screensaver Physical QA (`Invoke-ScreensaverPhysicalQa.ps1`):** `7/7 PASS` (`MotionLockStudio.scr` synced, per-user HKCU registration preserving `ScreenSaverIsSecure`, `/p:<HWND>` `MediaPlayed=True, ExitedOnHostClose=True`, 3× `/s` Escape/Mouse-Move exit, `0` orphaned processes).
 - **60-Second Benchmark (`Physical_Measured`):** `WinSta0\Default`, `ActiveHostMode=WorkerW`, `D3D11VA Active`, `direct3d11`, `30.06` displayed FPS, `0%` frame loss.
-- **600-Second Stability Test (`Physical_Measured`):** `0` lost pictures, `0` errors, all lifecycle cycles completed.
+- **600-Second Stability Test (`Physical_Measured`):** `30,845` decoded frames, `15,475` displayed pictures, `0` lost pictures, `0` errors.
 
 ### Release Checklist (`v1.0.1`)
 - [x] C++ `MotionLockDecoder.vcxproj` (`Release|x64`) builds with `0` warnings, `0` errors
 - [x] `.NET` `MotionLockStudio.sln` (`Release`) builds with `0` warnings, `0` errors
-- [x] All `60/60` xUnit tests pass (`CoreServiceTests`)
+- [x] All `64/64` xUnit tests pass (`CoreServiceTests`)
 - [x] Physical `WinSta0\Default` UIA (`18/18`), Screensaver `.scr` (`7/7`), 60s benchmark, and 600s stability runs PASS
-- [x] Static installer checks pass (`PrivilegesRequired=lowest`, `AppMutex`, `SHA256SUMS.txt`)
+- [x] Static installer & portable packaging audits pass (`PrivilegesRequired=lowest`, `AppMutex`, `0` PDB, `0` x86/ARM64, `SHA256SUMS.txt`)
 - [x] Security boundaries intact (zero `LogonUI`, `CredentialProvider`, Defender, UAC, or HVCI changes)
+- [ ] Physical multi-monitor hardware composition & Windows 11 Pro physical testing (**NOT TESTED** — single-display Home laptop)
+- [x] Known Platform Boundary: Native continuous video inside the Windows PIN/LogonUI secure screen remains **unsupported**
 
 ### Sprint 3 Performance Measurement & Final Reliability
 - **`--benchmark` LibVLC Telemetry Mode (`App.xaml.cs`, `PlaybackWindow.xaml.cs`, `scripts\Invoke-DesktopBenchmark.ps1`):**

@@ -322,6 +322,9 @@ public partial class App : Application
             return;
         }
 
+        var benchProc = System.Diagnostics.Process.GetCurrentProcess();
+        int startHandles = benchProc.HandleCount;
+
         var win = new PlaybackWindow(videoPath, PlaybackMode.DesktopWallpaper, benchSettings);
         MainWindow = win;
 
@@ -339,6 +342,8 @@ public partial class App : Application
 
             var eval = win.LastAdaptiveEvaluation;
             bool hwConfirmed = VlcEngineService.HardwareDecodeState == HardwareDecodeRuntimeState.Active;
+            benchProc.Refresh();
+            int endHandles = benchProc.HandleCount;
             var payload = new
             {
                 VerificationStatus = (dispDiag.IsPhysicalInteractiveSession && win.ActiveHostMode == DesktopHostMode.WorkerW && parentVerified)
@@ -374,7 +379,13 @@ public partial class App : Application
                 AvgFrameIntervalMs = win.AvgFrameIntervalMs,
                 P95FrameIntervalMs = win.P95FrameIntervalMs,
                 FrameLossPercent = win.FrameLossPercent,
-                DesktopCompositionFps = "Unavailable (LibVLC HWND presenter does not expose DWM composition timestamps)"
+                DesktopCompositionFps = "Unavailable (LibVLC HWND presenter does not expose DWM composition timestamps)",
+                ProcessHandleCountStart = startHandles,
+                ProcessHandleCountEnd = endHandles,
+                ProcessHandleDelta = endHandles - startHandles,
+                ProcessWorkingSetMb = Math.Round(benchProc.WorkingSet64 / (1024.0 * 1024.0), 2),
+                ProcessPrivateBytesMb = Math.Round(benchProc.PrivateMemorySize64 / (1024.0 * 1024.0), 2),
+                ProcessCpuSeconds = Math.Round(benchProc.TotalProcessorTime.TotalSeconds, 3)
             };
 
             var dir = Path.GetDirectoryName(outPath);
