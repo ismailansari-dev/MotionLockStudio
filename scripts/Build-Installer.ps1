@@ -1,8 +1,8 @@
 param(
     [string]$Configuration = "Release",
-    [string]$Version = "1.0.1",
-    [string]$ProductVersion = "1.0.1.0",
-    [string]$FileVersion = "1.0.1.0",
+    [string]$Version = "1.0.2",
+    [string]$ProductVersion = "1.0.2.0",
+    [string]$FileVersion = "1.0.2.0",
     [string]$PublishDir = "",
     [string]$OutputDir = "",
     [switch]$SkipInstaller

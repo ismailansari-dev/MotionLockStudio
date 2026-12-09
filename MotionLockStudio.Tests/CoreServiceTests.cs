@@ -1119,7 +1119,7 @@ public class CoreServiceTests : IDisposable
         Assert.Contains("<USER_PROFILE>", redacted);
 
         var report = ProductionDiagnosticsService.Collect(settings, engine, wallpaperStatus: @"Playing C:\Users\Someone\clip.mp4");
-        Assert.Equal("1.0.1", report.ApplicationVersion);
+        Assert.Equal("1.0.2", report.ApplicationVersion);
         Assert.NotEmpty(report.Checks);
         Assert.DoesNotContain(@"C:\Users\Someone", report.WallpaperRenderingStatus);
 
@@ -2080,6 +2080,118 @@ public class CoreServiceTests : IDisposable
         Assert.Same(first, second);
         Assert.True(firstInitMs >= 0);
         VlcEngineService.ResetDecoderTelemetry(hwRequested: true, hwAvailable: true);
+    }
+
+    [Fact]
+    public void LocalizationService_EnglishAndHindi_ResolveAllCoreKeys()
+    {
+        Assert.Equal("en", LocalizationService.NormalizeLanguage(null));
+        Assert.Equal("en", LocalizationService.NormalizeLanguage("fr"));
+        Assert.Equal("hi", LocalizationService.NormalizeLanguage("hi"));
+
+        var keys = new[]
+        {
+            "Nav.Home", "Nav.LockScreen", "Nav.Desktop", "Nav.Screensaver",
+            "Nav.Library", "Nav.Diagnostics", "Nav.Benchmark", "Nav.Settings",
+            "Action.ExitApp", "Action.ExportSupportBundle", "Action.ImportFolder",
+            "Settings.Language", "Error.DesktopSafe"
+        };
+
+        foreach (var key in keys)
+        {
+            var en = LocalizationService.Get("en", key);
+            var hi = LocalizationService.Get("hi", key);
+            Assert.False(string.IsNullOrWhiteSpace(en));
+            Assert.False(string.IsNullOrWhiteSpace(hi));
+            Assert.NotEqual(key, en);
+            Assert.NotEqual(key, hi);
+        }
+    }
+
+    [Fact]
+    public void ProductionDiagnosticsService_ExportSupportBundle_CreatesPrivacySafeZip()
+    {
+        var engine = new MotionLockAdaptiveEngine();
+        var settings = new AppSettings
+        {
+            Language = "hi",
+            ThemeMode = "Dark",
+            DesktopWallpaperPath = @"C:\Users\PrivateUser\Videos\secret_wallpaper.mp4"
+        };
+        var report = ProductionDiagnosticsService.Collect(
+            settings, engine, wallpaperStatus: @"Playing C:\Users\PrivateUser\Videos\secret_wallpaper.mp4");
+
+        var zipPath = Path.Combine(_tempDir, "support_bundle.zip");
+        var created = ProductionDiagnosticsService.ExportSupportBundle(report, settings, zipPath);
+        Assert.True(File.Exists(created));
+
+        using var archive = System.IO.Compression.ZipFile.OpenRead(created);
+        var entryNames = archive.Entries.Select(e => e.FullName).ToList();
+        Assert.Contains("diagnostics.json", entryNames);
+        Assert.Contains("diagnostics.txt", entryNames);
+        Assert.Contains("app_logs_sanitized.log", entryNames);
+        Assert.Contains("config_metadata.json", entryNames);
+        Assert.Contains("version_info.txt", entryNames);
+
+        using var cfgReader = new StreamReader(archive.GetEntry("config_metadata.json")!.Open());
+        var cfgText = cfgReader.ReadToEnd();
+        Assert.DoesNotContain("PrivateUser", cfgText);
+        Assert.DoesNotContain("secret_wallpaper.mp4", cfgText);
+        Assert.Contains("\"Language\": \"hi\"", cfgText);
+    }
+
+    [Fact]
+    public void MediaLibraryService_FolderScanAndSortOrders_WorkDeterministically()
+    {
+        var folder = Path.Combine(_tempDir, "media_scan");
+        var subFolder = Path.Combine(folder, "nested");
+        Directory.CreateDirectory(subFolder);
+
+        var photoPath = Path.Combine(folder, "zebra.png");
+        var videoPath = Path.Combine(subFolder, "alpha.mp4");
+        var ignoredPath = Path.Combine(folder, "notes.txt");
+
+        CreateSamplePng(photoPath, 64, 64);
+        File.WriteAllBytes(videoPath, new byte[] { 0x00, 0x00, 0x00, 0x18 });
+        File.WriteAllText(ignoredPath, "not media");
+
+        var found = MediaLibraryService.EnumerateSupportedMediaInFolder(folder, recursive: true);
+        Assert.Equal(2, found.Count);
+        Assert.Contains(photoPath, found);
+        Assert.Contains(videoPath, found);
+        Assert.DoesNotContain(ignoredPath, found);
+
+        Assert.Empty(MediaLibraryService.EnumerateSupportedMediaInFolder(Path.Combine(_tempDir, "missing_dir")));
+
+        var items = new List<MediaLibraryItem>
+        {
+            new() { FilePath = photoPath, FileName = "zebra.png", MediaType = MediaKind.Photo, AddedUtc = DateTime.UtcNow.AddMinutes(-10) },
+            new() { FilePath = videoPath, FileName = "alpha.mp4", MediaType = MediaKind.Video, AddedUtc = DateTime.UtcNow }
+        };
+
+        var byName = MediaLibraryService.Query(items, null, MediaFilter.All, MediaSortOrder.Name);
+        Assert.Equal("alpha.mp4", byName[0].FileName);
+
+        var byType = MediaLibraryService.Query(items, null, MediaFilter.All, MediaSortOrder.Type);
+        Assert.Equal(MediaKind.Photo, byType[0].MediaType);
+    }
+
+    [Fact]
+    public void SettingsStore_PersistsLanguageAndOnboardingState()
+    {
+        var settingsPath = Path.Combine(_tempDir, "settings_v102.json");
+        var original = new AppSettings
+        {
+            Language = "hi",
+            HasCompletedOnboarding = true,
+            ThemeMode = "Light"
+        };
+
+        SettingsStore.SaveTo(original, settingsPath);
+        var loaded = SettingsStore.LoadFrom(settingsPath);
+        Assert.Equal("hi", loaded.Language);
+        Assert.True(loaded.HasCompletedOnboarding);
+        Assert.Equal("Light", loaded.ThemeMode);
     }
 
     private static void CreateSamplePng(string path, int width, int height)

@@ -14,6 +14,13 @@ public enum MediaFilter
     Videos
 }
 
+public enum MediaSortOrder
+{
+    Newest,
+    Name,
+    Type
+}
+
 public sealed record MediaImportResult(
     List<MediaLibraryItem> Added,
     int SkippedDuplicates,
@@ -118,7 +125,14 @@ public static class MediaLibraryService
     public static IReadOnlyList<MediaLibraryItem> Query(
         IEnumerable<MediaLibraryItem> items,
         string? searchQuery,
-        MediaFilter filter)
+        MediaFilter filter) =>
+        Query(items, searchQuery, filter, MediaSortOrder.Newest);
+
+    public static IReadOnlyList<MediaLibraryItem> Query(
+        IEnumerable<MediaLibraryItem> items,
+        string? searchQuery,
+        MediaFilter filter,
+        MediaSortOrder sortOrder)
     {
         var filtered = items.Where(i => filter switch
         {
@@ -135,7 +149,47 @@ public static class MediaLibraryService
                 i.Resolution.Contains(q, StringComparison.OrdinalIgnoreCase));
         }
 
-        return filtered.OrderByDescending(i => i.AddedUtc).ToList();
+        return sortOrder switch
+        {
+            MediaSortOrder.Name => filtered.OrderBy(i => i.FileName, StringComparer.OrdinalIgnoreCase).ToList(),
+            MediaSortOrder.Type => filtered.OrderBy(i => i.MediaType).ThenBy(i => i.FileName, StringComparer.OrdinalIgnoreCase).ToList(),
+            _ => filtered.OrderByDescending(i => i.AddedUtc).ToList()
+        };
+    }
+
+    public static IReadOnlyList<string> EnumerateSupportedMediaInFolder(string folderPath, bool recursive = true)
+    {
+        if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath))
+            return Array.Empty<string>();
+
+        var results = new List<string>();
+        var pending = new Stack<string>();
+        pending.Push(Path.GetFullPath(folderPath));
+
+        while (pending.Count > 0)
+        {
+            var current = pending.Pop();
+            try
+            {
+                foreach (var file in Directory.EnumerateFiles(current))
+                {
+                    if (IsSupportedMedia(file))
+                        results.Add(file);
+                }
+
+                if (recursive)
+                {
+                    foreach (var subDir in Directory.EnumerateDirectories(current))
+                        pending.Push(subDir);
+                }
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+            {
+                AppLogger.Warn("Library", $"Skipped inaccessible folder '{AppLogger.RedactPersonalPaths(current)}': {ex.Message}");
+            }
+        }
+
+        return results;
     }
 
     public static MediaLibraryItem CreateItemMetadataOnly(string filePath)

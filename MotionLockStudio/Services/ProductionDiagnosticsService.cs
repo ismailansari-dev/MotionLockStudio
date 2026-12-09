@@ -1,6 +1,7 @@
 using Microsoft.Win32;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -143,7 +144,7 @@ public static class ProductionDiagnosticsService
 
         return new ProductionDiagnosticsReport(
             TimestampUtc: DateTimeOffset.UtcNow,
-            ApplicationVersion: "1.0.1",
+            ApplicationVersion: "1.0.2",
             OsDescription: RuntimeInformation.OSDescription,
             OsArchitecture: RuntimeInformation.OSArchitecture.ToString(),
             Is64BitProcess: Environment.Is64BitProcess,
@@ -207,6 +208,78 @@ public static class ProductionDiagnosticsService
 
         File.WriteAllText(path, sb.ToString(), Encoding.UTF8);
         return path;
+    }
+
+    public static string ExportSupportBundle(
+        ProductionDiagnosticsReport report,
+        AppSettings settings,
+        string? outputZipPath = null)
+    {
+        Directory.CreateDirectory(DiagnosticsDirectory);
+        var zipPath = outputZipPath ?? Path.Combine(
+            DiagnosticsDirectory,
+            $"MotionLockStudio_SupportBundle_{DateTime.Now:yyyyMMdd_HHmmss}.zip");
+
+        var zipDir = Path.GetDirectoryName(zipPath);
+        if (!string.IsNullOrEmpty(zipDir))
+            Directory.CreateDirectory(zipDir);
+
+        var stageDir = Path.Combine(Path.GetTempPath(), $"MotionLockSupport_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(stageDir);
+
+        try
+        {
+            ExportJson(report, Path.Combine(stageDir, "diagnostics.json"));
+            ExportTxt(report, Path.Combine(stageDir, "diagnostics.txt"));
+
+            var rawLogs = AppLogger.ReadRecentLines(300);
+            var sanitizedLogs = AppLogger.RedactPersonalPaths(rawLogs);
+            File.WriteAllText(Path.Combine(stageDir, "app_logs_sanitized.log"), sanitizedLogs, Encoding.UTF8);
+
+            var safeConfig = new
+            {
+                settings.ThemeMode,
+                settings.Language,
+                settings.VideoStretchMode,
+                settings.HardwareAcceleration,
+                settings.AdaptiveProfile,
+                settings.DesktopMonitorMode,
+                settings.RotationEnabled,
+                settings.RotationOrder,
+                settings.RotationIntervalMinutes,
+                settings.ScreensaverMuted,
+                settings.SyncLockScreenOnSessionLock,
+                settings.AllowDesktopFallback,
+                settings.StartWithWindows,
+                settings.HasCompletedOnboarding
+            };
+            File.WriteAllText(
+                Path.Combine(stageDir, "config_metadata.json"),
+                JsonSerializer.Serialize(safeConfig, JsonOptions),
+                Encoding.UTF8);
+
+            var versionInfo = new StringBuilder()
+                .AppendLine($"Application: MotionLock Studio {report.ApplicationVersion}")
+                .AppendLine($"OS: {report.OsDescription} ({report.OsArchitecture}, x64={report.Is64BitProcess})")
+                .AppendLine($"GeneratedUtc: {report.TimestampUtc:O}")
+                .ToString();
+            File.WriteAllText(Path.Combine(stageDir, "version_info.txt"), versionInfo, Encoding.UTF8);
+
+            if (File.Exists(zipPath))
+                File.Delete(zipPath);
+
+            ZipFile.CreateFromDirectory(stageDir, zipPath, CompressionLevel.Optimal, includeBaseDirectory: false);
+            return zipPath;
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(stageDir))
+                    Directory.Delete(stageDir, recursive: true);
+            }
+            catch { }
+        }
     }
 
     private static (string Name, string Driver) QueryGpuDriverInfo(string fallbackName)

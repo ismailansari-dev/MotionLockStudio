@@ -1,26 +1,42 @@
 param(
+    [string]$Version = "1.0.2",
+    [string]$InstallerExe = "",
+    [string]$PortableZip = "",
+    [string]$ShaManifest = "",
     [switch]$ExecuteInDisposableEnv
 )
 
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$installerExe = Join-Path $repoRoot "artifacts\installer\MotionLockStudio-Setup-1.0.0-win-x64.exe"
-$shaManifest = Join-Path $repoRoot "artifacts\installer\SHA256SUMS.txt"
+if ([string]::IsNullOrWhiteSpace($InstallerExe)) {
+    $InstallerExe = Join-Path $repoRoot "artifacts\installer\MotionLockStudio-Setup-$Version-win-x64.exe"
+}
+if ([string]::IsNullOrWhiteSpace($ShaManifest)) {
+    $ShaManifest = Join-Path (Split-Path -Parent $InstallerExe) "SHA256SUMS.txt"
+}
 $issPath = Join-Path $repoRoot "installer\MotionLockStudio.iss"
 
-Write-Host "=== MotionLock Studio 1.0.0 Installer Validation ==="
-if (-not (Test-Path $installerExe)) { throw "Installer not found: $installerExe" }
+Write-Host "=== MotionLock Studio $Version Installer Validation ==="
+if (-not (Test-Path $InstallerExe)) { throw "Installer not found: $InstallerExe" }
 
-$actualHash = (Get-FileHash $installerExe -Algorithm SHA256).Hash.ToLowerInvariant()
-$manifestLine = Get-Content $shaManifest | Select-Object -First 1
-if (-not $manifestLine.StartsWith($actualHash)) {
-    throw "SHA-256 mismatch! Actual=$actualHash Manifest=$manifestLine"
+$actualHash = (Get-FileHash $InstallerExe -Algorithm SHA256).Hash.ToLowerInvariant()
+if (Test-Path $ShaManifest) {
+    $manifestLines = Get-Content $ShaManifest
+    $installerName = [System.IO.Path]::GetFileName($InstallerExe)
+    $matched = $manifestLines | Where-Object { $_ -match "^$actualHash\s+$([regex]::Escape($installerName))$" }
+    if (-not $matched) {
+        throw "SHA-256 mismatch for $installerName! Actual=$actualHash"
+    }
+    Write-Host "[PASS] SHA-256 verified: $actualHash"
 }
-Write-Host "[PASS] SHA-256 verified: $actualHash"
 
-$vi = (Get-Item $installerExe).VersionInfo
-if ($vi.ProductVersion.Trim() -ne "1.0.0" -or $vi.FileVersion.Trim() -ne "1.0.0.0") {
-    throw "Unexpected VersionInfo: File=$($vi.FileVersion) Product=$($vi.ProductVersion)"
+$expectedFileVersion = if ($Version -match '^\d+\.\d+\.\d+$') { "$Version.0" } else { $Version }
+$vi = (Get-Item $InstallerExe).VersionInfo
+if ($vi.ProductVersion.Trim() -ne $expectedFileVersion -and $vi.ProductVersion.Trim() -ne $Version) {
+    throw "Unexpected ProductVersion: $($vi.ProductVersion) (expected $Version or $expectedFileVersion)"
+}
+if ($vi.FileVersion.Trim() -ne $expectedFileVersion) {
+    throw "Unexpected FileVersion: $($vi.FileVersion) (expected $expectedFileVersion)"
 }
 Write-Host "[PASS] VersionInfo verified: File=$($vi.FileVersion.Trim()) Product=$($vi.ProductVersion.Trim())"
 

@@ -39,10 +39,10 @@ A clean, modern Windows 11 desktop application built with **.NET 10**, **WPF**, 
 Download the release assets from the GitHub Releases page and verify checksums against `SHA256SUMS.txt`:
 
 1. **Windows Installer (Recommended):**
-   - Run `MotionLockStudio-Setup-1.0.1-win-x64.exe` (per-user install, Start Menu shortcuts, optional Desktop shortcut, and uninstaller).
+   - Run `MotionLockStudio-Setup-1.0.2-win-x64.exe` (per-user install, Start Menu shortcuts, optional Desktop shortcut, and uninstaller).
    - Uninstall anytime via **Windows Settings -> Apps -> Installed apps -> MotionLock Studio** (preserves user library, playlists, settings, and Lock Screen backups in `%LOCALAPPDATA%\MotionLockStudio`).
 2. **Portable x64 ZIP:**
-   - Extract `MotionLockStudio-1.0.1-win-x64-portable.zip` to any user-writable folder and run `MotionLockStudio.exe`.
+   - Extract `MotionLockStudio-1.0.2-win-x64-portable.zip` to any user-writable folder and run `MotionLockStudio.exe`.
 
 ## Building from Source
 
@@ -60,8 +60,8 @@ dotnet publish .\MotionLockStudio\MotionLockStudio.csproj -c Release -r win-x64 
 
 | Area | Status | Notes |
 | :--- | :--- | :--- |
-| C++ & .NET Release builds + 64 automated unit tests | **Verified** | 0 warnings, 0 errors; 64/64 passing on `production-hardening` |
-| Packaging, x64-only filtering, SHA-256 manifests | **Verified** | Clean x64 portable ZIP (`1.0.1`) & Inno Setup 7.1.1 EXE (`0` PDB, `0` x86/ARM64, `LICENSE` + `THIRD_PARTY_NOTICES.md` included) |
+| C++ & .NET Release builds + 68 automated unit tests | **Verified** | 0 warnings, 0 errors; 68/68 passing on `production-hardening-v1.0.2` |
+| Packaging, x64-only filtering, SHA-256 manifests | **Verified** | Clean x64 portable ZIP (`1.0.2`) & Inno Setup 7.1.1 EXE (`0` PDB, `0` x86/ARM64, `LICENSE` + `THIRD_PARTY_NOTICES.md` included) |
 | Physical `WinSta0\Default` UIA, `.scr`, 60s benchmark & 600s stability | **Verified** | Windows 11 Home Single Language 26H2 (`2880×1800`, Intel Arc 130T): UIA `18/18` PASS, Screensaver `.scr` `7/7` PASS (`/s`, `/p:HWND`, `/c`), 60s `D3D11VA` (`30.06` FPS, `0%` loss), 600s `0` lost pictures |
 | Physical multi-monitor `WorkerW` composition & Windows 11 Pro | **Not Verified Here** | Only 1 physical display on Windows 11 Home Single Language here (virtual 3-monitor topology unit-tested) |
 | Native Windows Lock Screen / PIN-screen continuous video | **Unsupported** | Blocked by Windows 11 platform security boundaries |

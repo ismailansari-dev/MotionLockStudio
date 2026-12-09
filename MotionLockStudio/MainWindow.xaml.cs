@@ -48,6 +48,7 @@ public partial class MainWindow : Window
     private string? _selectedDesktopPath;
     private string? _selectedSaverPath;
     private MediaFilter _libraryFilter = MediaFilter.All;
+    private MediaSortOrder _librarySortOrder = MediaSortOrder.Newest;
     private bool _isInitializing = true;
     private bool _isExiting;
 
@@ -146,7 +147,9 @@ public partial class MainWindow : Window
         _isInitializing = true;
 
         SelectComboByTag(ThemeCombo, _settings.ThemeMode);
+        SelectComboByTag(LanguageCombo, LocalizationService.NormalizeLanguage(_settings.Language));
         SelectComboByTag(StretchCombo, _settings.VideoStretchMode);
+        ApplyLocalization();
         StartWithWindowsCheck.IsChecked = StartupService.IsEnabled();
         HardwareAccelCheck.IsChecked = _settings.HardwareAcceleration;
         SelectComboByTag(AdaptiveProfileCombo, _settings.AdaptiveManualOverride ? "Manual" : _settings.AdaptiveProfile);
@@ -200,7 +203,7 @@ public partial class MainWindow : Window
     private void RefreshLibraryLists()
     {
         var query = LibrarySearchBox?.Text;
-        LibraryGrid.ItemsSource = MediaLibraryService.Query(_library, query, _libraryFilter);
+        LibraryGrid.ItemsSource = MediaLibraryService.Query(_library, query, _libraryFilter, _librarySortOrder);
 
         var available = _library.Where(i => i.IsAvailable).ToList();
         HomeRecentList.ItemsSource = available.Take(8).ToList();
@@ -341,6 +344,65 @@ public partial class MainWindow : Window
         await ImportWithFilterAsync(
             "Video files|*.mp4;*.m4v;*.mov;*.wmv;*.avi;*.mpg;*.mpeg;*.mkv;*.webm|All files|*.*",
             "Import Videos");
+    }
+
+    private async void ImportFolder_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFolderDialog
+        {
+            Title = "Select Folder to Import Supported Photos and Videos"
+        };
+
+        if (dialog.ShowDialog() != true || string.IsNullOrWhiteSpace(dialog.FolderName))
+            return;
+
+        var files = await Task.Run(() => MediaLibraryService.EnumerateSupportedMediaInFolder(dialog.FolderName, recursive: true));
+        if (files.Count == 0)
+        {
+            SetStatus("No supported photo or video files were found in the selected folder.");
+            return;
+        }
+
+        SetStatus($"Importing {files.Count} item(s) from folder...");
+        System.Windows.Input.Mouse.OverrideCursor = System.Windows.Input.Cursors.Wait;
+        MediaImportResult importResult;
+        try
+        {
+            importResult = await MediaLibraryService.ImportFilesDetailedAsync(_library, files);
+        }
+        finally
+        {
+            System.Windows.Input.Mouse.OverrideCursor = null;
+        }
+
+        if (importResult.Added.Count > 0)
+        {
+            var first = importResult.Added[0];
+            if (string.IsNullOrWhiteSpace(_selectedDesktopPath))
+                _selectedDesktopPath = first.FilePath;
+            if (string.IsNullOrWhiteSpace(_selectedSaverPath))
+                _selectedSaverPath = first.FilePath;
+            if (first.MediaType == MediaKind.Photo && string.IsNullOrWhiteSpace(_selectedLockSourcePath))
+                _selectedLockSourcePath = first.FilePath;
+        }
+
+        RefreshAllViews();
+        SetStatus($"Folder import: {importResult.Added.Count} added, {importResult.SkippedDuplicates} duplicate(s), {importResult.SkippedUnsupportedOrMissing} skipped.");
+    }
+
+    private void LibrarySortCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isInitializing) return;
+        if (LibrarySortCombo.SelectedItem is ComboBoxItem item && item.Tag is string tag)
+        {
+            _librarySortOrder = tag switch
+            {
+                "Name" => MediaSortOrder.Name,
+                "Type" => MediaSortOrder.Type,
+                _ => MediaSortOrder.Newest
+            };
+            RefreshLibraryLists();
+        }
     }
 
     private async Task ImportWithFilterAsync(string filter, string title)
@@ -1711,6 +1773,49 @@ public partial class MainWindow : Window
 
     // ==================== SETTINGS ====================
 
+    private void LanguageCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isInitializing) return;
+        if (LanguageCombo.SelectedItem is ComboBoxItem item && item.Tag is string lang)
+        {
+            _settings.Language = LocalizationService.NormalizeLanguage(lang);
+            SettingsStore.Save(_settings);
+            ApplyLocalization();
+            SetStatus($"Language set to {(_settings.Language == LocalizationService.Hindi ? "हिन्दी (Hindi)" : "English")}.");
+        }
+    }
+
+    private void ApplyLocalization()
+    {
+        var lang = LocalizationService.NormalizeLanguage(_settings.Language);
+        NavHome.Content = LocalizationService.Get(lang, "Nav.Home");
+        NavLockScreen.Content = LocalizationService.Get(lang, "Nav.LockScreen");
+        NavDesktop.Content = LocalizationService.Get(lang, "Nav.Desktop");
+        NavScreensaver.Content = LocalizationService.Get(lang, "Nav.Screensaver");
+        NavLibrary.Content = LocalizationService.Get(lang, "Nav.Library");
+        NavDiagnostics.Content = LocalizationService.Get(lang, "Nav.Diagnostics");
+        NavBenchmark.Content = LocalizationService.Get(lang, "Nav.Benchmark");
+        NavSettings.Content = LocalizationService.Get(lang, "Nav.Settings");
+        ExitAppBtn.Content = LocalizationService.Get(lang, "Action.ExitApp");
+        ImportFolderBtn.Content = LocalizationService.Get(lang, "Action.ImportFolder");
+        RunDiagnosticsBtn.Content = LocalizationService.Get(lang, "Action.RunDiagnostics");
+        ExportSupportBundleBtn.Content = LocalizationService.Get(lang, "Action.ExportSupportBundle");
+        DiagTitleText.Text = LocalizationService.Get(lang, "Diagnostics.Title");
+        DiagSubtitleText.Text = LocalizationService.Get(lang, "Diagnostics.Subtitle");
+        SettingsTitleText.Text = LocalizationService.Get(lang, "Settings.Title");
+        SettingsSubtitleText.Text = LocalizationService.Get(lang, "Settings.Subtitle");
+        SettingsLanguageLabel.Text = LocalizationService.Get(lang, "Settings.Language");
+        SettingsThemeLabel.Text = LocalizationService.Get(lang, "Settings.Theme");
+        SettingsStorageLabel.Text = LocalizationService.Get(lang, "Settings.LibraryStorage");
+        SettingsAppVersionLabel.Text = LocalizationService.Get(lang, "Settings.AppVersion");
+        ShowOnboardingBtn.Content = LocalizationService.Get(lang, "Action.ShowOnboarding");
+        DismissOnboardingBtn.Content = LocalizationService.Get(lang, "Onboarding.Dismiss");
+        StartWithWindowsCheck.Content = LocalizationService.Get(lang, "Settings.Startup");
+        HardwareAccelCheck.Content = LocalizationService.Get(lang, "Settings.HardwareAccel");
+        AllowFallbackCheck.Content = LocalizationService.Get(lang, "Settings.AllowFallback");
+        SettingsVersionText.Text = "MotionLock Studio 1.0.2";
+    }
+
     private void ThemeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_isInitializing) return;
@@ -1800,6 +1905,7 @@ public partial class MainWindow : Window
         RunDiagnosticsBtn.IsEnabled = false;
         ExportDiagJsonBtn.IsEnabled = false;
         ExportDiagTxtBtn.IsEnabled = false;
+        ExportSupportBundleBtn.IsEnabled = false;
         var progress = new Progress<string>(msg => DiagProgressText.Text = msg);
 
         try
@@ -1839,6 +1945,7 @@ public partial class MainWindow : Window
             DiagProgressText.Text = $"Completed at {report.TimestampUtc:HH:mm:ss} UTC (0 personal paths exported).";
             ExportDiagJsonBtn.IsEnabled = true;
             ExportDiagTxtBtn.IsEnabled = true;
+            ExportSupportBundleBtn.IsEnabled = true;
             SetStatus($"Diagnostics completed: {report.OverallStatus}.");
         }
         finally
@@ -1859,6 +1966,13 @@ public partial class MainWindow : Window
         if (_lastDiagReport is null) return;
         var path = ProductionDiagnosticsService.ExportTxt(_lastDiagReport);
         SetStatus($"Exported diagnostics TXT to {path}");
+    }
+
+    private void ExportSupportBundle_Click(object sender, RoutedEventArgs e)
+    {
+        if (_lastDiagReport is null) return;
+        var zipPath = ProductionDiagnosticsService.ExportSupportBundle(_lastDiagReport, _settings);
+        SetStatus($"Exported privacy-safe support bundle to {zipPath}");
     }
 
     private void OpenDiagFolder_Click(object sender, RoutedEventArgs e)

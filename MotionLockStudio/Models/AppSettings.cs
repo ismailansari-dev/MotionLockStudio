@@ -17,6 +17,7 @@ public sealed class AppSettings
 
     // Minimal UI & Companion Settings
     public string ThemeMode { get; set; } = "Dark"; // Dark, Light, System
+    public string Language { get; set; } = "en"; // en, hi
     public string? DesktopWallpaperPath { get; set; }
     public string DesktopMonitorMode { get; set; } = "Primary"; // Primary, AllMonitors, PerMonitor
     public List<MonitorWallpaperConfig> MonitorConfigs { get; set; } = new();

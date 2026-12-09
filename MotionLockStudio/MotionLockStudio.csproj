@@ -9,7 +9,7 @@
     <AssemblyName>MotionLockStudio</AssemblyName>
     <RootNamespace>MotionLockStudio</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <VersionPrefix>1.0.1</VersionPrefix>
+    <VersionPrefix>1.0.2</VersionPrefix>
     <AssemblyTitle>MotionLock Studio</AssemblyTitle>
     <Product>MotionLock Studio</Product>
     <Description>Windows 11 Live Desktop Wallpaper and Video Screensaver Studio</Description>

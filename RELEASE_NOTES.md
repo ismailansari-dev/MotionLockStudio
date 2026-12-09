@@ -1,5 +1,20 @@
 # MotionLock Studio — Release Notes
 
+## v1.0.2 (Production Hardening, Localization & Supportability — `production-hardening-v1.0.2`)
+
+### Key Improvements in `v1.0.2`
+- **Bilingual Localization (`LocalizationService.cs`, `AppSettings.Language`, `MainWindow.xaml`):**
+  - Added runtime English (`en`) and Hindi (`hi`) localization with a persisted Language selector in **Settings**, updating navigation, diagnostics, onboarding, and settings labels without translating technical identifiers, codecs, or paths.
+- **One-Click Privacy-Safe Support Bundle (`ProductionDiagnosticsService.ExportSupportBundle`):**
+  - Added **Export Support Bundle** in **Diagnostics** to generate a local ZIP containing `diagnostics.json`, `diagnostics.txt`, `app_logs_sanitized.log` (personal paths redacted), `config_metadata.json` (no personal media paths), and `version_info.txt`.
+- **My Library Folder Import & Sorting (`MediaLibraryService.cs`, `MainWindow.xaml`):**
+  - Added recursive **Import Folder** scanning (`EnumerateSupportedMediaInFolder`) with graceful handling of inaccessible directories, plus deterministic sorting (`Newest`, `Name (A-Z)`, `Media Type`).
+- **Installer & Version Alignment (`MotionLockStudio.csproj`, `Build-Installer.ps1`, `Test-InstallerValidation.ps1`):**
+  - Unified `1.0.2` / `1.0.2.0` PE and Inno Setup version metadata, updated `Test-InstallerValidation.ps1` to validate any target version dynamically, and expanded the automated xUnit suite to **68/68** passing tests.
+- **Verification Summary:**
+  - C++ `Release|x64` (`0` warnings, `0` errors), `.NET Release` (`0` warnings, `0` errors), `68/68` xUnit tests PASS, portable `--stop-all` smoke test PASS, static installer & packaging audits PASS (`834` entries, `0` forbidden x86/ARM64/PDB, `EXE == SCR` byte-identical).
+  - Current agent session (`WinSta0\exebox-*`) physical probes returned `Blocked_NotPhysicalOrNoWorkerW` / `Blocked_NotWinSta0Default` (exit code `3`); prior `WinSta0\Default` physical UIA (`18/18`), Screensaver `.scr` (`7/7`), 60s benchmark (`30.06` FPS, `D3D11VA`), and 600s stability (`0` lost pictures) remain verified for shared playback/hosting paths.
+
 ## v1.0.1 (Production Hardening — `production-hardening` branch)
 
 ### Key Improvements in `v1.0.1`

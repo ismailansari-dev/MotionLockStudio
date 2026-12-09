@@ -680,9 +680,10 @@
                                            Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,0"/>
                             </StackPanel>
                             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                <Button x:Name="LibRefreshBtn" Content="Refresh" Style="{StaticResource SecondaryButton}" Click="LibRefresh_Click" Margin="0,0,8,0" ToolTip="Check for missing files and regenerate missing thumbnails"/>
-                                <Button Content="Import Photos" Style="{StaticResource SecondaryButton}" Click="ImportPhotos_Click" Margin="0,0,8,0"/>
-                                <Button Content="Import Videos" Style="{StaticResource PrimaryButton}" Click="ImportVideos_Click"/>
+                                <Button x:Name="LibRefreshBtn" Content="Refresh" Style="{StaticResource SecondaryButton}" Click="LibRefresh_Click" Margin="0,0,8,0" ToolTip="Check for missing files and regenerate missing thumbnails" AutomationProperties.Name="Refresh Library"/>
+                                <Button x:Name="ImportFolderBtn" Content="Import Folder" Style="{StaticResource SecondaryButton}" Click="ImportFolder_Click" Margin="0,0,8,0" ToolTip="Scan a folder recursively for supported photos and videos" AutomationProperties.Name="Import Folder"/>
+                                <Button Content="Import Photos" Style="{StaticResource SecondaryButton}" Click="ImportPhotos_Click" Margin="0,0,8,0" AutomationProperties.Name="Import Photos"/>
+                                <Button Content="Import Videos" Style="{StaticResource PrimaryButton}" Click="ImportVideos_Click" AutomationProperties.Name="Import Videos"/>
                             </StackPanel>
                         </Grid>
 
@@ -700,6 +701,11 @@
                                      FontSize="13"
                                      TextChanged="LibrarySearchBox_TextChanged"/>
                             <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="12,0,0,0">
+                                <ComboBox x:Name="LibrarySortCombo" Width="120" Margin="0,0,8,0" Foreground="#111111" SelectionChanged="LibrarySortCombo_SelectionChanged" AutomationProperties.Name="Sort Library">
+                                    <ComboBoxItem Content="Newest" Tag="Newest" IsSelected="True"/>
+                                    <ComboBoxItem Content="Name (A-Z)" Tag="Name"/>
+                                    <ComboBoxItem Content="Media Type" Tag="Type"/>
+                                </ComboBox>
                                 <RadioButton x:Name="FilterAll" Content="All" GroupName="LibFilter" IsChecked="True" Style="{StaticResource NavButton}" Padding="12,6" Checked="LibraryFilter_Changed" Tag="All"/>
                                 <RadioButton x:Name="FilterPhotos" Content="Photos" GroupName="LibFilter" Style="{StaticResource NavButton}" Padding="12,6" Checked="LibraryFilter_Changed" Tag="Photos"/>
                                 <RadioButton x:Name="FilterVideos" Content="Videos" GroupName="LibFilter" Style="{StaticResource NavButton}" Padding="12,6" Checked="LibraryFilter_Changed" Tag="Videos"/>
@@ -813,17 +819,18 @@
 
                     <!-- 8. PRODUCTION DIAGNOSTICS -->
                     <StackPanel x:Name="ViewDiagnostics" Visibility="Collapsed">
-                        <TextBlock Text="Production Diagnostics" FontSize="24" FontWeight="SemiBold"/>
-                        <TextBlock Text="Privacy-preserving local inspection of OS, GPU, decoders, monitors, and Adaptive Engine (no telemetry upload or personal paths)."
+                        <TextBlock x:Name="DiagTitleText" Text="Production Diagnostics" FontSize="24" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="DiagSubtitleText" Text="Privacy-preserving local inspection of OS, GPU, decoders, monitors, and Adaptive Engine (no telemetry upload or personal paths)."
                                    Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,20" TextWrapping="Wrap"/>
 
                         <Border Style="{StaticResource StudioCard}" Margin="0,0,0,16">
                             <StackPanel>
                                 <WrapPanel Margin="0,0,0,10">
-                                    <Button x:Name="RunDiagnosticsBtn" Content="Run Diagnostics" Style="{StaticResource PrimaryButton}" Click="RunDiagnostics_Click" Margin="0,0,8,0"/>
-                                    <Button x:Name="ExportDiagJsonBtn" Content="Export JSON" Style="{StaticResource SecondaryButton}" Click="ExportDiagJson_Click" IsEnabled="False" Margin="0,0,8,0"/>
-                                    <Button x:Name="ExportDiagTxtBtn" Content="Export TXT" Style="{StaticResource SecondaryButton}" Click="ExportDiagTxt_Click" IsEnabled="False" Margin="0,0,8,0"/>
-                                    <Button x:Name="OpenDiagFolderBtn" Content="Inspect Reports Folder" Style="{StaticResource SecondaryButton}" Click="OpenDiagFolder_Click"/>
+                                    <Button x:Name="RunDiagnosticsBtn" Content="Run Diagnostics" Style="{StaticResource PrimaryButton}" Click="RunDiagnostics_Click" Margin="0,0,8,0" AutomationProperties.Name="Run Diagnostics"/>
+                                    <Button x:Name="ExportDiagJsonBtn" Content="Export JSON" Style="{StaticResource SecondaryButton}" Click="ExportDiagJson_Click" IsEnabled="False" Margin="0,0,8,0" AutomationProperties.Name="Export JSON"/>
+                                    <Button x:Name="ExportDiagTxtBtn" Content="Export TXT" Style="{StaticResource SecondaryButton}" Click="ExportDiagTxt_Click" IsEnabled="False" Margin="0,0,8,0" AutomationProperties.Name="Export TXT"/>
+                                    <Button x:Name="ExportSupportBundleBtn" Content="Export Support Bundle" Style="{StaticResource SecondaryButton}" Click="ExportSupportBundle_Click" IsEnabled="False" Margin="0,0,8,0" ToolTip="Create a privacy-redacted ZIP with diagnostics, sanitized logs, and config metadata" AutomationProperties.Name="Export Support Bundle"/>
+                                    <Button x:Name="OpenDiagFolderBtn" Content="Inspect Reports Folder" Style="{StaticResource SecondaryButton}" Click="OpenDiagFolder_Click" AutomationProperties.Name="Inspect Reports Folder"/>
                                 </WrapPanel>
                                 <TextBlock x:Name="DiagProgressText" Text="Click 'Run Diagnostics' to inspect system and playback health." FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"/>
                                 <TextBlock x:Name="DiagOverallText" Text="" FontSize="14" FontWeight="SemiBold" Margin="0,6,0,0"/>
@@ -855,8 +862,8 @@
 
                     <!-- 6. MINIMAL SETTINGS -->
                     <StackPanel x:Name="ViewSettings" Visibility="Collapsed">
-                        <TextBlock Text="Settings" FontSize="24" FontWeight="SemiBold"/>
-                        <TextBlock Text="Appearance, scaling, startup, and library storage."
+                        <TextBlock x:Name="SettingsTitleText" Text="Settings" FontSize="24" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="SettingsSubtitleText" Text="Appearance, scaling, language, startup, and library storage."
                                    Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,20"/>
 
                         <Border Style="{StaticResource StudioCard}">
@@ -866,8 +873,20 @@
                                         <ColumnDefinition Width="200"/>
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="Theme" VerticalAlignment="Center" FontSize="13"/>
-                                    <ComboBox Grid.Column="1" x:Name="ThemeCombo" Width="180" HorizontalAlignment="Left" Foreground="#111111" SelectionChanged="ThemeCombo_SelectionChanged">
+                                    <TextBlock x:Name="SettingsLanguageLabel" Text="Language" VerticalAlignment="Center" FontSize="13"/>
+                                    <ComboBox Grid.Column="1" x:Name="LanguageCombo" Width="180" HorizontalAlignment="Left" Foreground="#111111" SelectionChanged="LanguageCombo_SelectionChanged" AutomationProperties.Name="Language">
+                                        <ComboBoxItem Content="English" Tag="en"/>
+                                        <ComboBoxItem Content="हिन्दी (Hindi)" Tag="hi"/>
+                                    </ComboBox>
+                                </Grid>
+
+                                <Grid Margin="0,0,0,14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="200"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="SettingsThemeLabel" Text="Theme" VerticalAlignment="Center" FontSize="13"/>
+                                    <ComboBox Grid.Column="1" x:Name="ThemeCombo" Width="180" HorizontalAlignment="Left" Foreground="#111111" SelectionChanged="ThemeCombo_SelectionChanged" AutomationProperties.Name="Theme">
                                         <ComboBoxItem Content="Dark" Tag="Dark"/>
                                         <ComboBoxItem Content="Light" Tag="Light"/>
                                         <ComboBoxItem Content="System" Tag="System"/>
@@ -905,13 +924,13 @@
                                 </Grid>
                                 <TextBlock x:Name="AdaptiveStatusText" Text="" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,10" TextWrapping="Wrap"/>
                                 <CheckBox x:Name="AllowFallbackCheck" Content="Allow safe fallback backdrop if Explorer WorkerW is unavailable" Margin="0,0,0,14" Checked="AllowFallback_Changed" Unchecked="AllowFallback_Changed"/>
-                                <Button Content="Show First-Run Guide" Style="{StaticResource SecondaryButton}" Click="ShowOnboarding_Click" HorizontalAlignment="Left" Margin="0,0,0,16"/>
+                                <Button x:Name="ShowOnboardingBtn" Content="Show First-Run Guide" Style="{StaticResource SecondaryButton}" Click="ShowOnboarding_Click" HorizontalAlignment="Left" Margin="0,0,0,16" AutomationProperties.Name="Show First-Run Guide"/>
 
-                                <TextBlock Text="Library storage location" FontSize="12" Foreground="{DynamicResource TextMutedBrush}"/>
+                                <TextBlock x:Name="SettingsStorageLabel" Text="Library storage location" FontSize="12" Foreground="{DynamicResource TextMutedBrush}"/>
                                 <TextBlock x:Name="SettingsStorageText" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,16" TextWrapping="Wrap"/>
 
-                                <TextBlock Text="Application version" FontSize="12" Foreground="{DynamicResource TextMutedBrush}"/>
-                                <TextBlock Text="MotionLock Studio 1.0.0" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,0"/>
+                                <TextBlock x:Name="SettingsAppVersionLabel" Text="Application version" FontSize="12" Foreground="{DynamicResource TextMutedBrush}"/>
+                                <TextBlock x:Name="SettingsVersionText" Text="MotionLock Studio 1.0.2" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,0"/>
                             </StackPanel>
                         </Border>
                     </StackPanel>
